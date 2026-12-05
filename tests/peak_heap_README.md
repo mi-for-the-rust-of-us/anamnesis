@@ -32,7 +32,7 @@ deterministic synthetic data.
 | `peak_heap_awq.rs` | `dequantize_awq_to_bf16` | same as `GPTQ` (identical scratch shape) | `cargo test --release --features awq --test peak_heap_awq -- --ignored --nocapture` |
 | `peak_heap_bnb_dq.rs` | `dequantize_bnb4_double_quant_to_bf16` | "no intermediate byte-serialisation allocation" | `cargo test --release --features bnb --test peak_heap_bnb_dq -- --ignored --nocapture` |
 | `peak_heap_gguf.rs` | `dequantize_gguf::<E>` / `dequantize_gguf_blocks::<E>` | `peak == output_size` exactly, **per output dtype**; streaming peak `== 0` | `cargo test --release --features gguf --test peak_heap_gguf -- --ignored --nocapture` |
-| `peak_heap_zip_metadata.rs` | `parse_pth` (vendored ZIP central-directory reader) | resident container metadata stays within 64 B/entry on a 50 000-entry archive (measured 41; the `zip` crate's `ZipArchive::new` measured 337 before v0.7.12 removed it and this became an absolute bound) | `cargo test --release --features pth --test peak_heap_zip_metadata -- --ignored --nocapture` |
+| `peak_heap_zip_metadata.rs` | `parse_pth` (vendored ZIP central-directory reader) | resident container metadata stays within 64 B/entry on a 50,001-entry archive (50,000 data entries and `data.pkl`) (measured 41; the `zip` crate's `ZipArchive::new` measured 337 before v0.7.12 removed it and this became an absolute bound) | `cargo test --release --features pth --test peak_heap_zip_metadata -- --ignored --nocapture` |
 
 > **`peak_heap_gguf.rs` asserts a stronger claim than its siblings.** `GPTQ` and
 > `AWQ` allow `output_size + O(out_features)` of scratch; `GGUF` allows **no heap

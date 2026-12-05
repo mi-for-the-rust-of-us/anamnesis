@@ -256,7 +256,7 @@ and [`docs/perf-experiments.md`](docs/perf-experiments.md).
 ### Verifying the correctness claims yourself
 
 The crate published to crates.io is under 1 MiB and **excludes `tests/`**, because
-the cross-validation corpus is 6.3 MiB of binary goldens that no consumer's
+the cross-validation corpus is about 20 MiB of binary goldens that no consumer's
 build can reach. The corpus ships with every
 [GitHub Release](https://github.com/mi-for-the-rust-of-us/anamnesis/releases)
 instead: the *Source code (tar.gz)* asset carries `tests/` verbatim.
@@ -268,8 +268,9 @@ instead: the *Source code (tar.gz)* asset carries `tests/` verbatim.
 
 That runs the `cross_validation_*` suites and the `ZIP` corpus check, and prints
 which reference produced each family's goldens (`gguf-py`, `bitsandbytes`,
-`AutoAWQ`, `GPTQModel`, PyTorch, NumPy, Python's `zipfile`). Be clear on what it establishes: it checks anamnesis against
-goldens **committed to this repository**, and does not re-derive them. The
+`AutoAWQ`, `GPTQModel`, PyTorch, NumPy, Python's `zipfile`). Be clear on what
+it establishes: it checks anamnesis against goldens **committed to this
+repository**, and does not re-derive them. The
 script explains how to do that stronger check: for `GGUF`, regenerate the
 fixtures with `gguf-py` pinned to llama.cpp `1b6935b` (the PyPI release
 predates `Q2_0` and `F8_E4M3`) and confirm `git` sees no change. The

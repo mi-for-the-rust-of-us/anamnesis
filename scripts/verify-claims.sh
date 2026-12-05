@@ -6,8 +6,10 @@
 #
 # Why this script exists: `cargo test --all-features` already runs everything.
 # What a reader cannot know from the outside is *which* of the 30-odd test
-# binaries constitute the "bit-exact, 0 ULP" claim. This selects exactly those
-# and reports the coverage.
+# binaries constitute the "bit-exact, 0 ULP" dequantisation claim, plus the
+# in-crate tests behind the ZIP container claim (a library test filter, since
+# that reader is crate-private). This selects exactly those and reports the
+# coverage.
 #
 # Usage:  ./scripts/verify-claims.sh
 set -euo pipefail

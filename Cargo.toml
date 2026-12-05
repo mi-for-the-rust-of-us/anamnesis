@@ -225,16 +225,17 @@ criterion = { package = "codspeed-criterion-compat", version = "5" }
 # decomposition (BnB-DQ). See `tests/peak_heap_README.md` for the
 # rationale + calibration tables.
 dhat = "0.3"
-# The test-only `ZIP` writer (`tests/common/zip_writer.rs`, Phase 7.12)
+# The test-only `ZIP` writer (`src/parse/zip/test_writer.rs`, Phase 7.12)
 # compresses its `DEFLATE` entries and computes their CRC-32 with `flate2`, and
 # the in-crate `ZIP` tests inflate with it. The writer is compiled into every
 # test and bench crate, default-feature builds included, where the optional
 # runtime `flate2` above is off: hence a dev-dependency of its own. It pins the
 # same pure-Rust `rust_backend` (`miniz_oxide`) as the runtime entry, whose
 # `default-features = false` would otherwise leave a unified build without one.
-# Phase 7.12 also removed the `zip` crate that used to sit here, the fixture
-# writer and differential oracle before the writer and the reference corpus
-# under `tests/fixtures/zip_reference/` replaced it.
+#
+# The `zip` crate used to sit here, as fixture writer and differential oracle.
+# Phase 7.12 removed it: the writer above replaced the first role, and the
+# reference corpus under `tests/fixtures/zip_reference/` the second.
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
 # Phase 6.5: dequantisation throughput benchmarks (decode side).

@@ -21,9 +21,9 @@
 #![allow(dead_code)]
 
 /// The test-only `ZIP` writer the `.npz` bench fixture is built with. One
-/// source file shared with `tests/common` and the `src/parse/zip.rs` tests, so
-/// the benches measure archives laid out exactly like the tests' archives.
-#[path = "../../tests/common/zip_writer.rs"]
+/// source file shared with `tests/common` and the library's own tests, so the
+/// benches measure archives laid out exactly like the tests' archives.
+#[path = "../../src/parse/zip/test_writer.rs"]
 pub mod zip_writer;
 
 /// Fills a buffer with deterministic non-zero bytes via a Knuth

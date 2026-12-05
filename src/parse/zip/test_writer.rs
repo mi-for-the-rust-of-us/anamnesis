@@ -12,10 +12,16 @@
 //! `tests/fixtures/zip_reference/`, written by Python's `zipfile`,
 //! `numpy.savez` and `torch.save`. This writer only produces inputs.
 //!
-//! One source file, three crates: `tests/common/mod.rs` declares it, and the
-//! `src/parse/zip.rs` test module and `benches/common/mod.rs` include it with
-//! `#[path]`. It is written to the library's lint floor (no `unwrap`, no
-//! indexing, no `as`), so it builds clean under all three.
+//! One source file, three crates. The library declares it as
+//! `parse::zip::test_writer` under `#[cfg(test)]`, for the tests of
+//! `zip.rs`, `npz.rs`, `pth.rs` and `convert.rs`; `tests/common/mod.rs` and
+//! `benches/common/mod.rs` include it with `#[path]`. It lives under `src/`,
+//! not `tests/common/`, because the published crate excludes `tests/` but
+//! ships `src/` and `benches/`: from the crate, an include reaching into
+//! `tests/` would leave the benches and the lib tests uncompilable. Being
+//! `cfg(test)` in the library, it costs a consumer's build nothing. It is
+//! written to the library's lint floor (no `unwrap`, no indexing, no `as`), so
+//! it builds clean under all three.
 //!
 //! Layout written per entry, all integers little-endian:
 //!
@@ -91,9 +97,9 @@ pub struct EntryLayout {
     /// Absolute offset of the entry's first data byte: `header_offset + 30` +
     /// the local name and extra lengths.
     pub data_start: u64,
-    /// Bytes the entry occupies in the archive, in bytes.
+    /// Bytes the entry occupies in the archive.
     pub compressed_size: u64,
-    /// Bytes the entry holds once inflated, in bytes.
+    /// Bytes the entry holds once inflated.
     pub uncompressed_size: u64,
     /// `CRC-32` of the uncompressed bytes.
     pub crc32: u32,
@@ -133,8 +139,11 @@ impl ZipBuilder {
     /// An empty archive whose every entry carries a `ZIP64` extended-information
     /// extra field: 16 bytes in the local header (both sizes), 24 in the
     /// central directory (both sizes and the local-header offset), with the
-    /// matching 32-bit fields set to `0xFFFF_FFFF`. The same layout as the `zip`
-    /// crate's `large_file(true)`, which the fixtures used before Phase 7.12.
+    /// matching 32-bit fields set to `0xFFFF_FFFF`. This is not quite the `zip`
+    /// crate's `large_file(true)`, which the fixtures used before Phase 7.12:
+    /// `zip` 2.4 kept the real values in the central header's 32-bit fields
+    /// and copied the local 20-byte sizes-only extra there, so it never
+    /// exercised a reader's three-field `ZIP64` path the way this layout does.
     #[must_use]
     pub const fn zip64() -> Self {
         Self {
@@ -199,13 +208,13 @@ impl ZipBuilder {
                 VERSION_DEFAULT,
                 0u16,
                 field_u32(compressed_size, || {
-                    format!("compressed size of entry `{name}`")
+                    format!("compressed size of entry `{name}` {NEEDS_ZIP64}")
                 })?,
                 field_u32(uncompressed_size, || {
-                    format!("uncompressed size of entry `{name}`")
+                    format!("uncompressed size of entry `{name}` {NEEDS_ZIP64}")
                 })?,
                 field_u32(header_offset, || {
-                    format!("local header offset of entry `{name}`")
+                    format!("local header offset of entry `{name}` {NEEDS_ZIP64}")
                 })?,
             )
         };
@@ -222,6 +231,7 @@ impl ZipBuilder {
         put_u32(&mut self.out, uncomp32);
         put_u16(&mut self.out, name_len);
         put_u16(&mut self.out, local_extra_len);
+        // BORROW: explicit .as_bytes(), the name's UTF-8 bytes as written.
         self.out.extend_from_slice(name.as_bytes());
         if self.zip64 {
             put_u16(&mut self.out, ZIP64_EXTRA_ID);
@@ -251,6 +261,7 @@ impl ZipBuilder {
         put_u16(&mut self.central, 0); // internal attributes
         put_u32(&mut self.central, 0); // external attributes
         put_u32(&mut self.central, offset32);
+        // BORROW: explicit .as_bytes(), the name's UTF-8 bytes as written.
         self.central.extend_from_slice(name.as_bytes());
         if self.zip64 {
             put_u16(&mut self.central, ZIP64_EXTRA_ID);
@@ -261,6 +272,7 @@ impl ZipBuilder {
         }
 
         self.layout.push(EntryLayout {
+            // BORROW: explicit .to_owned(), the layout record owns its name.
             name: name.to_owned(),
             method,
             header_offset,
@@ -296,10 +308,10 @@ impl ZipBuilder {
         let entries = u16::try_from(layout.len())
             .map_err(|_| invalid(format!("{} entries exceed the 16-bit count", layout.len())))?;
         let cd_offset = field_u32(len_u64(out.len())?, || {
-            "central directory offset".to_owned()
+            format!("central directory offset {NO_ZIP64_EOCD}")
         })?;
         let cd_size = field_u32(len_u64(central.len())?, || {
-            "central directory size".to_owned()
+            format!("central directory size {NO_ZIP64_EOCD}")
         })?;
         out.extend_from_slice(&central);
         put_u32(&mut out, EOCD_SIG);
@@ -348,16 +360,19 @@ fn len_u64(len: usize) -> io::Result<u64> {
     u64::try_from(len).map_err(|_| invalid(format!("length {len} does not fit in u64")))
 }
 
+/// The remedy an entry field too large for 32 bits points at.
+const NEEDS_ZIP64: &str = "needs ZIP64 (use ZipBuilder::zip64)";
+/// Why a central directory too large for 32 bits has no remedy here.
+const NO_ZIP64_EOCD: &str = "needs a ZIP64 end record, which this writer never writes";
+
 /// `value` as a 32-bit header field, refusing `0xFFFF_FFFF` and above: the
-/// sentinel would tell a reader to look for a `ZIP64` extra that is not there.
-/// `what` names the field for the error, and is only called on failure.
+/// sentinel would tell a reader to look for a `ZIP64` field that is not there.
+/// `what` names the field and the remedy for the error, and is only called on
+/// failure.
 fn field_u32(value: u64, what: impl FnOnce() -> String) -> io::Result<u32> {
     match u32::try_from(value) {
         Ok(v) if v != U32_SENTINEL => Ok(v),
-        _ => Err(invalid(format!(
-            "{} {value} needs ZIP64 (use ZipBuilder::zip64)",
-            what()
-        ))),
+        _ => Err(invalid(format!("{} (value {value})", what()))),
     }
 }
 

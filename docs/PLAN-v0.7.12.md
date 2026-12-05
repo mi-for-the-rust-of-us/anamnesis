@@ -17,7 +17,8 @@ phase removes the crate, and makes the reader's reference answers come from the 
 write real model files instead of from `zip` agreeing with archives `zip` wrote.
 
 **Decisions (2026-12-05).** The test-only writer lives in `tests/common/zip_writer.rs` and is
-included by `#[path]` where needed. The corpus check becomes a 13th `verify-claims` suite.
+included by `#[path]` where needed (moved to `src/parse/zip/test_writer.rs` in step 6, see
+there). The corpus check becomes a 13th `verify-claims` suite.
 The random sweep keeps its exact LCG spec, packed into one file.
 
 **What the exploration found (2026-12-05).**
@@ -35,7 +36,7 @@ The random sweep keeps its exact LCG spec, packed into one file.
   to a 64-byte boundary, sets the data-descriptor flag (bit 3) and writes a ZIP64 EOCD record
   even for a tiny file; `zipfile` with `force_zip64` writes the same local-only extra.
 - Three tests depend on the writer's byte layout: `pth.rs` (no local extra field on the
-  first entry), `tests/common/builders.rs` (the central-directory size at `PK\x01\x02` + 24)
+  first entry), `tests/common/builders.rs` (the central header's uncompressed-size field at `PK\x01\x02` + 24)
   and `npz.rs` (a duplicate name made by patching bytes, because `zip` refuses one). The new
   writer keeps the first two layouts and accepts duplicate names, so the third test's
   construction gets simpler while its assertion stays.
@@ -54,13 +55,13 @@ required.
    `DeflateEncoder` at the default level, `flate2::Crc`): `ZipBuilder::new()` and
    `ZipBuilder::zip64()` (a ZIP64 extra field on every entry), `add(name, method, data)`,
    `finish()`, and `layout()` with each entry's header offset, data start and sizes. Sizes
-   or offsets past `u32` without ZIP64, more than 65,535 entries or a name past 65,535 bytes
+   or offsets past `u32` without ZIP64, more than 65,534 entries or a name past 65,535 bytes
    are an `InvalidInput` error, not a panic. No data descriptors, a fixed DOS timestamp, no
    extra field unless ZIP64. Included under `#[cfg(test)]` from `src/parse/zip.rs` (which
    inherits that module's `npz` / `pth` gate), from `tests/common/mod.rs`, and from
    `benches/common/mod.rs`; written to the library's lint floor, so it builds clean in all
    three. Its round-trip tests live in the `zip.rs` test module (stored, deflated, mixed,
-   ZIP64, empty archive, zero-length entry, duplicate names, the 65,535-entry limit), read
+   ZIP64, empty archive, zero-length entry, duplicate names, the 65,534-entry limit), read
    back over both `SliceSource` and `ReaderSource`, and check names, method, sizes,
    `local_header_offset`, `data_start` against `layout()`, and the payload (raw for stored,
    inflated for deflated, CRC included). **Bridge:** the same archives pass
@@ -114,7 +115,7 @@ required.
 7. **The release**, from `main` after the merge: `CLAUDE.md` § *Release Checklist*; this file
    moves to `docs/archive/`; ROADMAP 7.12 ticked and its status line updated.
 
-**Left out:** any change to `src/parse/zip.rs` outside its test module (a corpus
+**Left out:** any change to the reader's code in `src/parse/zip.rs` (a corpus
 disagreement is a bug for its own commit); Info-ZIP or 7-Zip archives (optional in the
 ROADMAP, not needed: three independent writers already); the three gitignored
 `tests/fixtures/pth_benchmark/` files, which cannot be in a committed manifest; a ZIP64 EOCD
@@ -135,9 +136,9 @@ comment length runs exactly to the end of the file.
 |---|---|---|---|
 | 0 | this plan | `e4d182d` | done; draft PR #18 |
 | 1 | the writer | `d1c37a8` | done: `tests/common/zip_writer.rs`, 8 round trips over both substrates; the `zip` bridge agrees with every archive it writes; 842 tests with all features, 202 default; clippy clean under all, default, none, `npz`-only and `pth`-only; rustdoc sweep clean |
-| 2 | the corpus | `e46b0e1` | done: 10 generated archives (1.20 MiB with `sweep.bin` and the manifest), 4 real fixtures, the 256-archive sweep (1,143 entries); the reader agreed with all of it unchanged, and so did the `zip` bridge; `generate_zip.py --check` needs only the standard library; `verify-claims.ps1` prints 13 PASS lines; 845 tests with all features, 202 default; clippy clean under all five feature sets; rustdoc sweep clean |
+| 2 | the corpus | `e46b0e1` | done: 10 generated archives (1.18 MiB with `sweep.bin` and the manifest), 4 real fixtures, the 256-archive sweep (1,143 entries); the reader agreed with all of it unchanged, and so did the `zip` bridge; `generate_zip.py --check` needs only the standard library; `verify-claims.ps1` prints 13 PASS lines; 845 tests with all features, 202 default; clippy clean under all five feature sets; rustdoc sweep clean |
 | 3 | port the in-crate fixtures | `0b49247` | done: 36 sites in `npz.rs` (18), `pth.rs` (15), `zip.rs` (`build_zip`, `build_zip64`) and `convert.rs` (1); the writer gained `archive(entries)`, its one-call form; the `npz.rs` duplicate-name test writes the duplicate directly instead of patching bytes; `pth.rs`'s byte-offset test (no local extra) holds unchanged; no `zip::` writer left in `src/` (the `zip` reader bridge stays until step 5); 845 tests with all features, 202 default, as before; clippy clean under all five feature sets; rustdoc sweep clean |
 | 4 | port the out-of-crate fixtures | `ffaa9d7` | done: `tests/common/builders.rs` (3 builders), `tests/common/pth.rs` (`pth_archive`), the `tests/peak_heap_zip_metadata.rs` builder and `benches/parsing.rs`; no `zip::ZipWriter` left anywhere; the `parsing` bench's `.npz` is 8,418,070 bytes before and after; the peak-heap measurement unchanged (41 B/entry vendored, 337 B/entry `zip`, 8.07x); 845 tests with all features, 202 default; clippy clean under all five feature sets; rustdoc sweep clean |
-| 5 | drop `zip` | (this commit) | done: the bridge, its 14 calls, `build_zip64` and `differential_random_archives` removed; the four `*_matches_zip` tests are writer round trips; `zip` and five crates only it pulled in left `Cargo.lock`; `cargo tree -i zip` finds nothing; `cargo deny check` reports advisories, bans, licenses and sources ok with `ignore = []`; the peak-heap test is `zip_container_metadata_stays_bounded`, 64 B/entry against a re-measured 41, and was seen to fail at 40; code comments and docs updated, with a `ZIP` container section in `docs/validation.md`; 844 tests with all features (one fewer: the differential sweep), 202 default; clippy clean under all five feature sets; rustdoc sweep clean |
-| 6 | consistency pass | | |
+| 5 | drop `zip` | `6cd371d` | done: the bridge, its 14 calls, `build_zip64` and `differential_random_archives` removed; the four `*_matches_zip` tests are writer round trips; `zip` and five crates only it pulled in left `Cargo.lock`; `cargo tree -i zip` finds nothing; `cargo deny check` reports advisories, bans, licenses and sources ok with `ignore = []`; the peak-heap test is `zip_container_metadata_stays_bounded`, 64 B/entry against a re-measured 41, and was seen to fail at 40; code comments and docs updated, with a `ZIP` container section in `docs/validation.md`; 844 tests with all features (one fewer: the differential sweep), 202 default; clippy clean under all five feature sets; rustdoc sweep clean |
+| 6 | consistency pass | (this commit) | done: an unanchored reviewer read the diff, the code and every document; its one real bug was step 1's placement of the writer in `tests/common/`, which left the benches and the npz/pth lib tests uncompilable from the published crate (which excludes `tests/`): the writer moved to `src/parse/zip/test_writer.rs` (maintainer's decision), and `ab`, `convert`, `parsing` and the lib tests were compiled from the packaged crate to prove it; the corpus layout guard now checks the central headers, the extra ID and the ZIP64 locator; three redundant round trips removed; stale text fixed in the writer, `zip.rs`, `publish.yml`'s release footer, `Cargo.toml`, CHANGELOG, ROADMAP, this plan, `tests/README.md`, `benches/README.md`, `tests/common`, `fuzz/README.md`, `docs/perf-experiments.md` (Experiment 8), `CONVENTIONS.md`, the README and both scripts' headers; gauntlet: 841 tests with all features (three fewer), 202 default; clippy clean under all five feature sets on stable and all, default, none on MSRV 1.88, where the 841 tests also pass; rustdoc sweep clean; `verify-claims.ps1` 13 PASS; `cargo deny check` clean; `cargo tree -i zip` finds nothing. Pre-existing and out of scope: `benches/dequant.rs` `include_bytes!` an Ollama fixture under `tests/`, so that one bench does not compile from the published crate (same on `main`) |
 | 7 | release v0.7.12 | | |

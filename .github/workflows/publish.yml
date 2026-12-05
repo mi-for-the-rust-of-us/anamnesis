@@ -161,8 +161,10 @@ jobs:
           ./scripts/verify-claims.sh          # or scripts\verify-claims.ps1
           ```
 
-          That runs the `cross_validation_*` suites against goldens produced by
-          each format's own canonical library. Note what it does and does not
+          That runs the `cross_validation_*` suites and the `ZIP` corpus check
+          against goldens produced by each format's own canonical library (for
+          the `ZIP` container: Python's `zipfile`, `numpy.savez` and
+          `torch.save`). Note what it does and does not
           prove: it checks anamnesis against goldens committed to this repo, and
           does **not** re-derive those goldens from PyTorch / `gguf-py`. See the
           script output for how to do that stronger check.

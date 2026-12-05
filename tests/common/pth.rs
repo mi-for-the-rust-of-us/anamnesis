@@ -6,8 +6,12 @@
 //! `torch.save`, and the in-crate unit tests hand-write opcode bytes. The
 //! security regressions need *crafted* state dicts (zero strides, aliased
 //! storages, huge shapes) that `torch.save` would never produce, so this writes
-//! the pickle opcodes a `state_dict` save emits, and wraps them in the `STORED`
-//! `ZIP` layout `torch.save` uses (`archive/data.pkl`, `archive/data/<key>`).
+//! the pickle opcodes a `state_dict` save emits, and wraps them in the entry
+//! layout `torch.save` uses (`archive/data.pkl`, `archive/data/<key>`), all
+//! `STORED`. Not byte for byte: `torch.save` also aligns each entry's data to
+//! 64 bytes and writes data descriptors, which these tests do not need (the
+//! `ZIP` reader is checked against real `torch.save` output by the corpus in
+//! `tests/fixtures/zip_reference/`).
 
 use super::zip_writer::{Method, ZipBuilder};
 

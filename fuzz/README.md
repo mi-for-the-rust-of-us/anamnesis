@@ -87,7 +87,15 @@ cp tests/fixtures/npz_reference/*.npz fuzz/corpus/fuzz_npz/
 
 mkdir -p fuzz/corpus/fuzz_safetensors
 cp tests/fixtures/safetensors_reference/*.safetensors fuzz/corpus/fuzz_safetensors/
+
+mkdir -p fuzz/corpus/fuzz_zip
+cp tests/fixtures/zip_reference/*.{zip,npz,pth} fuzz/corpus/fuzz_zip/
 ```
+
+(The `zip_reference/` archives, Phase 7.12, are a few KiB each and carry the
+layouts real producers write: `ZIP64` extra fields, data descriptors,
+`torch.save`'s alignment, an archive comment. They were added after the
+campaigns recorded below, which seeded `fuzz_zip` without them.)
 
 (The AlgZoo `.pth` fixtures are small — ideal seeds. The torchvision
 `resnet*/vit_*` fixtures are large and slow the loop; don't seed with them.)

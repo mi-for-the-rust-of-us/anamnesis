@@ -5,19 +5,19 @@
 //! `.pth` and `.npz` are `ZIP` archives. anamnesis needs exactly one thing
 //! from the container: a `name → (data_start, length)` index so the tensor
 //! parsers can slice (`.pth`, mmap) or stream (`.npz`, `Read + Seek`) each
-//! entry's bytes. The `zip` crate, which did this until Phase 6.12, builds it
-//! with `ZipArchive::new`, which eagerly materialises the **whole** central
-//! directory into a fat per-entry record: 337 B/entry measured on a
-//! 50 001-entry archive, against the 41 B/entry this reader keeps
-//! (`tests/peak_heap_zip_metadata.rs`). That amplification is neither
-//! avoidable through `zip`'s API nor bounded by `ParseLimits`. This module
-//! owns the container parsing so the metadata footprint is bounded by an owned
-//! reader.
+//! entry's bytes. Until Phase 6.12 the `zip` crate built that index, through
+//! `ZipArchive::new`, which eagerly materialises the **whole** central
+//! directory into a fat per-entry record. On a 50,001-entry archive it held
+//! 337 B/entry, against the 41 B/entry this reader keeps (v0.6.7 measurement,
+//! recorded in `tests/peak_heap_zip_metadata.rs`, which now bounds the reader
+//! at 64). That amplification was neither avoidable through `zip`'s API nor
+//! bounded by `ParseLimits`. This module owns the container parsing so the
+//! metadata footprint is bounded by an owned reader.
 //!
 //! # Scope
 //!
 //! - **Read-only.** No archive writing. The tests build their archives with a
-//!   test-only writer (`tests/common/zip_writer.rs`), and the reader's
+//!   test-only writer (`src/parse/zip/test_writer.rs`), and the reader's
 //!   reference answers come from a corpus written by Python's `zipfile`,
 //!   `numpy.savez` and `torch.save` (`tests/fixtures/zip_reference/`,
 //!   Phase 7.12).
@@ -1009,10 +1009,12 @@ pub(crate) fn strip_archive_prefix(name: &str) -> Cow<'_, str> {
 }
 
 // The test-only writer every `.npz` / `.pth` fixture in this crate's tests is
-// built with. Its source lives in `tests/common` so the integration tests and
-// the benches share it; it inherits this module's `npz` / `pth` gate.
+// built with (`src/parse/zip/test_writer.rs`). It inherits this module's
+// `npz` / `pth` gate. The integration tests and the benches include the same
+// file by `#[path]`; it lives under `src/` because `tests/` is excluded from
+// the published crate while `src/` and `benches/` ship, so a bench or lib
+// test that reached into `tests/` would not compile from the crate.
 #[cfg(test)]
-#[path = "../../tests/common/zip_writer.rs"]
 pub(crate) mod test_writer;
 
 #[cfg(test)]
@@ -1550,21 +1552,52 @@ mod tests {
         // CAST: usize → u64, lossless widening of a name length.
         let local_extra_len =
             |e: &CorpusEntry| e.data_start - e.header_offset - 30 - e.name.len() as u64;
-        // CAST: u64 → usize, corpus archives are a few KiB; INDEX: the reader
-        // tests above check every header offset lies inside its archive.
-        let flags = |data: &[u8], e: &CorpusEntry| {
-            let at = e.header_offset as usize + 6;
-            u16::from_le_bytes([data[at], data[at + 1]])
+        // INDEX: every offset below comes from a header the reader tests
+        // above have already parsed in bounds, or from the fixed layout of an
+        // archive without a comment; a stray one panics, failing the test.
+        let le16 = |data: &[u8], at: usize| u16::from_le_bytes([data[at], data[at + 1]]);
+        let le32 = |data: &[u8], at: usize| {
+            u32::from_le_bytes([data[at], data[at + 1], data[at + 2], data[at + 3]])
         };
-        let has_zip64_eocd = |data: &[u8]| data.windows(4).any(|w| w == b"PK\x06\x06");
+        // CAST: u64 → usize, corpus offsets are a few KiB.
+        let flags = |data: &[u8], e: &CorpusEntry| le16(data, e.header_offset as usize + 6);
+        // The extra-field length of every central header, walked from the end
+        // record of an archive without a comment.
+        let central_extra_lens = |data: &[u8]| -> Vec<u16> {
+            let eocd = data.len() - 22;
+            assert_eq!(&data[eocd..eocd + 4], b"PK\x05\x06", "end record position");
+            let count = le16(data, eocd + 10);
+            // CAST: u32 → usize, lossless widening of an offset.
+            let mut at = le32(data, eocd + 16) as usize;
+            (0..count)
+                .map(|_| {
+                    assert_eq!(&data[at..at + 4], b"PK\x01\x02", "central header");
+                    let (name, extra, comment) = (
+                        le16(data, at + 28),
+                        le16(data, at + 30),
+                        le16(data, at + 32),
+                    );
+                    at += 46 + usize::from(name) + usize::from(extra) + usize::from(comment);
+                    extra
+                })
+                .collect()
+        };
+        // A ZIP64 end record is announced by its 20-byte locator, which sits
+        // right before the end record of an archive without a comment.
+        let has_zip64_eocd = |data: &[u8]| {
+            let locator = data.len() - 22 - 20;
+            &data[locator..locator + 4] == b"PK\x06\x07"
+        };
 
-        // A ZIP64 extra field in the local header (20 bytes) and not the
-        // central one: numpy's `savez` and `zipfile`'s `force_zip64`.
+        // A 20-byte ZIP64 extra field (header ID 0x0001) in the local header
+        // and no extra at all in the central one: numpy's `savez` and
+        // `zipfile`'s `force_zip64`.
         for path in [
             "numpy_savez.npz",
             "numpy_savez_compressed.npz",
             "zipfile_zip64.zip",
         ] {
+            let data = bytes(path);
             for e in &archive(path).entries {
                 assert_eq!(
                     local_extra_len(e),
@@ -1572,7 +1605,16 @@ mod tests {
                     "{path}: local extra of `{}`",
                     e.name
                 );
+                // CAST: u64 → usize, corpus offsets are a few KiB.
+                let extra_at = e.data_start as usize - 20;
+                assert_eq!(le16(&data, extra_at), 0x0001, "{path}: extra ID");
             }
+            let central = central_extra_lens(&data);
+            assert_eq!(central.len(), archive(path).entries.len(), "{path}");
+            assert!(
+                central.iter().all(|&len| len == 0),
+                "{path}: central extra lengths {central:?}"
+            );
         }
         // Data descriptors (flag bit 3): `zipfile` on an unseekable stream.
         let streamed = bytes("zipfile_streamed.zip");
@@ -1592,37 +1634,10 @@ mod tests {
         // An archive comment: the end record is not the file's last 22 bytes.
         let commented = bytes("zipfile_comment.zip");
         assert!(!commented.ends_with(&[0, 0]), "comment length is zero");
+        // INDEX: the archive is a few hundred bytes, far longer than 22.
         assert!(
             !commented[commented.len() - 22..].starts_with(b"PK\x05\x06"),
             "the end record should be followed by its comment"
-        );
-    }
-
-    /// Writes `entries` into `zip` and asserts the reader sees them as written
-    /// (see [`assert_writer_round_trip`]). Returns the archive.
-    fn round_trip(zip: ZipBuilder, entries: &[(&str, Method, &[u8])]) -> Vec<u8> {
-        let payloads: Vec<&[u8]> = entries.iter().map(|e| e.2).collect();
-        assert_writer_round_trip(builder_with(zip, entries), &payloads)
-    }
-
-    #[test]
-    fn single_stored_entry_round_trips() {
-        round_trip(
-            ZipBuilder::new(),
-            &[("data.pkl", Method::Stored, b"hello pickle")],
-        );
-    }
-
-    #[test]
-    fn multi_entry_pth_layout_round_trips() {
-        round_trip(
-            ZipBuilder::new(),
-            &[
-                ("archive/data.pkl", Method::Stored, b"PKL-STREAM"),
-                ("archive/byteorder", Method::Stored, b"little"),
-                ("archive/data/0", Method::Stored, &[1u8; 64]),
-                ("archive/data/1", Method::Stored, &[2u8; 128]),
-            ],
         );
     }
 
@@ -1631,27 +1646,17 @@ mod tests {
         // A compressible payload so DEFLATE actually shrinks it (compressed !=
         // uncompressed), exercising the size-field divergence.
         let payload = vec![0xABu8; 4096];
-        let archive = round_trip(
+        let zip = builder_with(
             ZipBuilder::new(),
             &[("weight.npy", Method::Deflated, &payload)],
         );
+        let archive = assert_writer_round_trip(zip, &[&payload]);
 
         let mut src = SliceSource::new(&archive);
         let entries = read_central_directory(&mut src, &ParseLimits::unbounded()).unwrap();
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].method, Compression::Deflate);
         assert!(entries[0].compressed_size < entries[0].uncompressed_size);
-    }
-
-    #[test]
-    fn zip64_entry_round_trips() {
-        round_trip(
-            ZipBuilder::zip64(),
-            &[
-                ("archive/data.pkl", Method::Stored, b"zip64 stream"),
-                ("archive/data/0", Method::Stored, &[7u8; 256]),
-            ],
-        );
     }
 
     #[test]

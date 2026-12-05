@@ -30,8 +30,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - **Every test and bench `ZIP` fixture is built by a test-only writer**,
-  `tests/common/zip_writer.rs` (`std` and `flate2` only), which the in-crate
-  tests, `tests/common` and the benches share as one source file. It is a
+  `src/parse/zip/test_writer.rs` (`std` and `flate2` only), which the
+  library's tests, `tests/common` and the benches share as one source file. It
+  lives under `src/` because the published crate ships `src/` and `benches/`
+  but not `tests/`; it is compiled only under `cfg(test)`, so a consumer's
+  build never sees it. It is a
   fixture builder, not an oracle: the corpus above is. The `parsing` bench's
   `.npz` comes out at the same size as before (8,418,070 bytes), so that bench
   measures the same input.

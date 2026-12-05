@@ -12,10 +12,12 @@ two purposes:
    <tool>" claim in `README.md` and `docs/perf-experiments.md` should
    trace back to a number measurable from this directory.
 
-The benches do **not** ship in the published crate (`[[bench]]`
-entries in `Cargo.toml` are dev-only by Cargo convention) and do
-**not** depend on any external runtime fixture beyond what is already
-checked into `tests/fixtures/`.
+The bench sources ship in the published crate, so that the explicit
+`[[bench]]` entries in `Cargo.toml` resolve, but a consumer's build
+never compiles them. They depend on no external runtime fixture beyond
+what is already checked into `tests/fixtures/`, and at compile time on
+nothing outside `benches/` and `src/` (which is why the shared `ZIP`
+writer lives in `src/`, see below).
 
 ---
 
@@ -76,6 +78,12 @@ auto-discover it as a fifth bench target. The filler is shared rather
 than copied because `ab.rs` and `dequant.rs` are quoted side by side
 and CodSpeed compares each id against its own history: a filler that
 drifted in one copy would change the quantised values under test.
+
+It also includes, by `#[path]`, the test-only `ZIP` writer
+(`src/parse/zip/test_writer.rs`) that `parsing.rs` builds its `.npz`
+fixture with: the same source the library's own tests and
+`tests/common` use, so the bench measures archives laid out exactly
+like the tests' ones.
 
 ---
 
