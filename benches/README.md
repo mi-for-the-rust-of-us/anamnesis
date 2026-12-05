@@ -14,10 +14,13 @@ two purposes:
 
 The bench sources ship in the published crate, so that the explicit
 `[[bench]]` entries in `Cargo.toml` resolve, but a consumer's build
-never compiles them. They depend on no external runtime fixture beyond
-what is already checked into `tests/fixtures/`, and at compile time on
-nothing outside `benches/` and `src/` (which is why the shared `ZIP`
-writer lives in `src/`, see below).
+never compiles them. They depend at compile time on nothing outside
+`benches/` and `src/` (which is why the shared `ZIP` writer lives in
+`src/`, see below), and at run time on no external fixture beyond what
+is already checked into `tests/fixtures/`. The one bench that reads
+such a fixture, `dequant_gguf_q8_0_ollama`, loads it from disk rather
+than embedding it, and skips itself when `tests/` is absent, as it is
+in the published crate.
 
 ---
 
@@ -179,9 +182,9 @@ full statistical version for an actual baseline.
 `criterion` accepts substring filters as positional arguments:
 
 ```sh
-cargo bench --features bnb --bench dequant -- dequant_bnb_nf4
-cargo bench --features gguf --bench dequant -- gguf_q8_0_ollama
-cargo bench --features gguf --bench parsing -- inspect_gguf
+cargo bench --features gptq,awq,bnb,gguf,nvfp4 --bench dequant -- dequant_bnb_nf4
+cargo bench --features gptq,awq,bnb,gguf,nvfp4 --bench dequant -- gguf_q8_0_ollama
+cargo bench --features npz,pth,gguf --bench parsing -- inspect_gguf
 ```
 
 ---

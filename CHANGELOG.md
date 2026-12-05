@@ -42,6 +42,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   resident index must stay within 64 B/entry on a 50,001-entry archive
   (measured: 41, unchanged since v0.6.7). It replaces the comparison with the
   `zip` crate (337 B/entry), which the test can no longer make.
+- **`Cargo.toml` drops `package.homepage`**, which repeated `repository`
+  and which current `cargo` warns about on every build (the
+  `cargo::redundant_homepage` lint). crates.io still links the repository.
+
+### Fixed
+
+- **The `dequant` bench compiles from the published crate.** It embedded its
+  `Ollama` `Q8_0` fixture with `include_bytes!` from `tests/`, which the
+  crate excludes, so the bench target failed to build from the unpacked
+  `.crate` (since v0.7.3). It now reads the fixture at run time and skips
+  that one group, with a message, when `tests/` is absent. The
+  run-one-group commands in `benches/README.md` also name the features those
+  bench targets require.
 
 ### Removed
 
