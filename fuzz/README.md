@@ -35,7 +35,7 @@ must walk a ZIP central directory to tell `.npz` from `.pth`, and a
 | `fuzz_gguf_front_matter` | `parse_gguf_front_matter_from_reader` | the **full-detail** GGUF front-matter path (v0.7.1) — same core as `fuzz_gguf`, but the parsed tensor names and metadata values are handed to the caller instead of reduced to counts, so every string/array survives the call |
 | `fuzz_pth` | `inspect_pth_from_reader` | **ZIP walk + the pickle VM** (opcodes, `GLOBAL` allowlist, memo/mark stacks, recursion) — the highest-value target |
 | `fuzz_pth_front_matter` | `parse_pth_front_matter_from_reader` | the **full-detail** `.pth` front-matter path (v0.7.5) — same core as `fuzz_pth`, but every parsed tensor name and shape is handed to the caller instead of reduced to counts |
-| `fuzz_zip` | `parse_pth` + `parse_npz` + `inspect_pth_from_reader` | the **vendored ZIP central-directory reader** (Phase 6.12): EOCD scan, `ZIP64` resolution, local-header data-offset, per-entry caps — over both mmap and reader substrates. Index-level differential vs the `zip` crate lives in the in-crate unit tests |
+| `fuzz_zip` | `parse_pth` + `parse_npz` + `inspect_pth_from_reader` | the **vendored ZIP central-directory reader** (Phase 6.12): EOCD scan, `ZIP64` resolution, local-header data-offset, per-entry caps — over both mmap and reader substrates. Index-level correctness lives in the in-crate `zip_corpus_*` tests, against a corpus written by `zipfile`, `numpy.savez` and `torch.save` (Phase 7.12; until then, a differential against the `zip` crate) |
 | `fuzz_npz_parse` | `parse_npz` (via temp file) | the **data-extraction path**: `read_array_data` + the `entry.size()` cross-check |
 | `fuzz_pth_parse` | `parse_pth` + `tensors()` (via temp file) | the **mmap path + tensor extraction**: `build_entry_index`, the `MAX_PKL_SIZE` mmap guard, stride/offset resolution |
 | `fuzz_npz_limits` | `parse_npz_with_limits` (via temp file) | **all four `ParseLimits` axes**: single-alloc, cumulative `Budget` (`checked_add`), item-count, decompression-ratio (`checked_mul`) |
@@ -87,7 +87,15 @@ cp tests/fixtures/npz_reference/*.npz fuzz/corpus/fuzz_npz/
 
 mkdir -p fuzz/corpus/fuzz_safetensors
 cp tests/fixtures/safetensors_reference/*.safetensors fuzz/corpus/fuzz_safetensors/
+
+mkdir -p fuzz/corpus/fuzz_zip
+cp tests/fixtures/zip_reference/*.{zip,npz,pth} fuzz/corpus/fuzz_zip/
 ```
+
+(The `zip_reference/` archives, Phase 7.12, are a few KiB each and carry the
+layouts real producers write: `ZIP64` extra fields, data descriptors,
+`torch.save`'s alignment, an archive comment. They were added after the
+campaigns recorded below, which seeded `fuzz_zip` without them.)
 
 (The AlgZoo `.pth` fixtures are small — ideal seeds. The torchvision
 `resnet*/vit_*` fixtures are large and slow the loop; don't seed with them.)

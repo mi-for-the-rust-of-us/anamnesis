@@ -44,10 +44,10 @@
 //! below rather than by the crate's own `write_gguf`, because that writer
 //! deliberately rejects quantised dtypes (quantised emit is Phase 8.5). It is a
 //! **deliberate duplicate** of the builder in
-//! `src/convert.rs::quantized_gguf_tests`, following the precedent set in
-//! `dequant.rs` ("duplicated locally so the bench has zero `tests/`
-//! cross-dependency") — Cargo gives bench targets no way to share a module with
-//! either `tests/` or a crate-private module.
+//! `src/convert.rs::quantized_gguf_tests`, following the precedent of
+//! `dequant.rs`, whose Ollama fixture parser is duplicated locally for the same
+//! reason: Cargo gives bench targets no way to share a module with either
+//! `tests/` or a crate-private module.
 //!
 //! Run with:
 //!

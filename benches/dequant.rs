@@ -9,7 +9,9 @@
 //! transformer layer (`4096 × 11008`). Plus one real-world group on
 //! the `Ollama`-distributed `llama3.2:1b` `Q8_0` slice the
 //! [`cross_validation_ollama`](../tests/cross_validation_ollama.rs) test
-//! validates against — same fixture, different harness.
+//! validates against — same fixture, different harness. That fixture lives
+//! under `tests/`, which the published crate excludes, so the group reads it
+//! at run time and is skipped when it is absent.
 //!
 //! Synthesised inputs are deterministic (seeded by element index) so
 //! `criterion`'s regression detection sees stable bit-patterns across
@@ -748,26 +750,60 @@ fn bench_nvfp4_modelopt(c: &mut Criterion) {
 // GGUF Q8_0 — real-world Ollama-distributed fixture (llama3.2:1b)
 // ---------------------------------------------------------------------------
 
-/// Reads the 16-byte fixture header and returns
-/// `(n_elements, raw_data)` for the `Q8_0` slice from
-/// `tests/fixtures/ollama_reference/llama3_2_1b_q8_0.bin`. Same parser
-/// shape as `cross_validation_ollama::parse_ollama_fixture` but
-/// duplicated locally so the bench has zero `tests/` cross-dependency.
-fn load_ollama_q8_0_fixture() -> (usize, Vec<u8>) {
-    const FIXTURE: &[u8] =
-        include_bytes!("../tests/fixtures/ollama_reference/llama3_2_1b_q8_0.bin");
-    let disc = u32::from_le_bytes([FIXTURE[0], FIXTURE[1], FIXTURE[2], FIXTURE[3]]);
+/// Path of the `Q8_0` slice, resolved against the package root so the bench
+/// finds it whatever directory `cargo bench` runs from.
+const OLLAMA_FIXTURE: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/fixtures/ollama_reference/llama3_2_1b_q8_0.bin"
+);
+
+/// Reads a little-endian `u32` header field at `offset` of the fixture.
+fn fixture_u32(bytes: &[u8], offset: usize) -> u32 {
+    let field = bytes
+        .get(offset..offset + 4)
+        .and_then(|s| <[u8; 4]>::try_from(s).ok())
+        .expect("Ollama fixture header truncated");
+    u32::from_le_bytes(field)
+}
+
+/// Loads the `Q8_0` slice and returns `(n_elements, raw_data)`, or `None` when
+/// the fixture is not on disk.
+///
+/// The fixture is read at run time, not embedded with `include_bytes!`: it
+/// lives under `tests/`, which the published crate excludes while `benches/`
+/// ships, so embedding it made this whole bench target fail to compile from the
+/// unpacked crate. Absent there, the group is skipped; in a clone it is always
+/// present. The 16-byte header is parsed with the same shape as
+/// `cross_validation_ollama::parse_ollama_fixture`, duplicated locally because
+/// a bench target cannot share a module with `tests/`.
+fn load_ollama_q8_0_fixture() -> Option<(usize, Vec<u8>)> {
+    let bytes = match std::fs::read(OLLAMA_FIXTURE) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(e) => panic!("read {OLLAMA_FIXTURE}: {e}"),
+    };
+    let disc = fixture_u32(&bytes, 0);
     assert_eq!(disc, 8, "expected Q8_0 discriminant in Ollama fixture");
-    let n_elements = u32::from_le_bytes([FIXTURE[4], FIXTURE[5], FIXTURE[6], FIXTURE[7]]) as usize;
-    let raw_data_len =
-        u32::from_le_bytes([FIXTURE[8], FIXTURE[9], FIXTURE[10], FIXTURE[11]]) as usize;
-    let raw_start: usize = 16;
-    let raw = FIXTURE[raw_start..raw_start + raw_data_len].to_vec();
-    (n_elements, raw)
+    // CAST: u32 → usize via `try_from`, which cannot fail on the 32- and
+    // 64-bit targets this crate builds for.
+    let n_elements = usize::try_from(fixture_u32(&bytes, 4)).expect("n_elements fits usize");
+    // CAST: u32 → usize, same reasoning as above.
+    let raw_data_len = usize::try_from(fixture_u32(&bytes, 8)).expect("raw length fits usize");
+    let raw = bytes
+        .get(16..16 + raw_data_len)
+        .expect("Ollama fixture shorter than its declared raw length")
+        .to_vec();
+    Some((n_elements, raw))
 }
 
 fn bench_gguf_q8_0_ollama(c: &mut Criterion) {
-    let (n_elements, raw) = load_ollama_q8_0_fixture();
+    let Some((n_elements, raw)) = load_ollama_q8_0_fixture() else {
+        eprintln!(
+            "dequant_gguf_q8_0_ollama: skipped, {OLLAMA_FIXTURE} not found \
+             (the published crate excludes tests/; run from a clone)"
+        );
+        return;
+    };
 
     let mut group = c.benchmark_group("dequant_gguf_q8_0_ollama");
     group.throughput(Throughput::Elements(n_elements as u64));

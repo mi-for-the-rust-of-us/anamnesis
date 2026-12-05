@@ -768,6 +768,12 @@ peak metric simply doesn't capture.
 committed regression guard (it asserts a resident reduction); re-run it against
 the parent commit to reproduce the before/after.
 
+**Update (2026-12-05, v0.7.12).** Phase 7.12 removed the `zip` dev-dependency,
+so the test can no longer measure `ZipArchive::new`. It now measures only the
+vendored reader and asserts an absolute bound of 64 B/entry resident; re-measured
+at the same 2 088 930 B (41 B/entry) and 8 745 004 B peak. To reproduce the
+`zip` arm of the table above, run the test from v0.7.11 or earlier.
+
 ---
 
 ## Experiment 9 — `convert` copy-elimination pass (Phase 6.14)

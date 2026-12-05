@@ -140,11 +140,11 @@ impl From<safetensors::SafeTensorError> for AnamnesisError {
     }
 }
 
-// Note: as of Phase 6.12 the `.pth` / `.npz` parsers no longer call the `zip`
-// crate at runtime (they use the vendored `crate::parse::zip` reader, which
-// returns `AnamnesisError` directly), so there is no `From<zip::result::ZipError>`
-// bridge. `zip` is a dev-dependency only (test fixtures + the differential
-// oracle).
+// Note: since Phase 6.12 the `.pth` / `.npz` parsers no longer call the `zip`
+// crate (they use the vendored `crate::parse::zip` reader, which returns
+// `AnamnesisError` directly), so there is no `From<zip::result::ZipError>`
+// bridge. Since Phase 7.12 `zip` is not a dependency at all, not even of the
+// tests.
 
 /// A convenience alias for `Result<T, AnamnesisError>`.
 pub type Result<T> = std::result::Result<T, AnamnesisError>;

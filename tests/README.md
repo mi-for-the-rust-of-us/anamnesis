@@ -53,7 +53,7 @@ See [`peak_heap_README.md`](peak_heap_README.md) for the claims, thresholds and 
 | `peak_heap_awq.rs` | `awq` | Same claim for AWQ |
 | `peak_heap_bnb_dq.rs` | `bnb` | BnB double-quant dequant allocates no intermediate byte buffer |
 | `peak_heap_gguf.rs` | `gguf` | GGUF dequant peak equals the output size, per output dtype |
-| `peak_heap_zip_metadata.rs` | `pth` | Vendored ZIP central-directory reader vs the `zip` crate: resident metadata heap |
+| `peak_heap_zip_metadata.rs` | `pth` | Vendored ZIP central-directory reader: resident metadata heap within 64 B/entry (measured 41) |
 
 ### Benchmarks (*ad hoc*)
 
@@ -74,8 +74,8 @@ See [`peak_heap_README.md`](peak_heap_README.md) for the claims, thresholds and 
 
 Cargo does not treat a subdirectory as a test target, so code several
 test crates need lives in `tests/common/` and is pulled in with
-`mod common;`. Only code that was identical across its copies lives
-there:
+`mod common;`. Apart from `zip_writer`, which is shared code from the
+start, only code that was identical across its copies lives there:
 
 | Module | Contents |
 |--------|----------|
@@ -86,6 +86,7 @@ there:
 | `common/builders.rs` | In-memory synthetic fixture builders for the `convert` suites |
 | `common/heap.rs` | `dhat` helpers for the `peak_heap_*.rs` binaries |
 | `common/bench.rs` | Timing and synthetic-fixture helpers for the `bench_*_adhoc.rs` harnesses |
+| `common::zip_writer` | The test-only `ZIP` writer behind every `.npz` / `.pth` fixture. Its source is `src/parse/zip/test_writer.rs`, included by `#[path]`, because the published crate ships `src/` and `benches/` (which use it too) but not `tests/` |
 
 ## Fixtures
 
@@ -111,6 +112,7 @@ The fixture format is scheme-specific (documented in each generator script). All
 | `convert_reference/` | No fixtures: optional `*.timing.json` Python-timing sidecars for `cross_validation_convert.rs` (see its `README.md`) | n/a | `generate_convert_timings.py` |
 | `pth_benchmark/` | 3 torchvision checkpoints (`resnet18`, `resnet50`, `vit_b_16`); **gitignored**, fetched once for `bench_pth_adhoc.rs` (recipe in that file's module doc) | Full model | none (one-line `torch.save` recipe) |
 | `fuzz_regressions/` | 2 crash bodies from the v0.7.8 fuzz campaign (limits prefix stripped) | whole files | none: captured, not generated |
+| `zip_reference/` | The `ZIP` container corpus: 10 archives written by Python's `zipfile`, `numpy.savez` / `savez_compressed` and `torch.save`, `sweep.bin` (256 random archives written by `zipfile`), and `manifest.json` recording what `zipfile` and the raw bytes say about every entry; the manifest also lists 4 real fixtures in place (the 3 AlgZoo `.pth`, the Gemma Scope `.npz`). Checked by the in-crate `zip_corpus_*` tests: `cargo test --all-features --lib zip_corpus` | whole archives (a few KiB each) | `generate_zip.py`; `--check` re-derives the manifest with the standard library only |
 
 ### AlgZoo `.pth` Fixtures
 

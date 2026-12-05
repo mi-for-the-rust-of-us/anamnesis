@@ -8,8 +8,9 @@
 //! with `mod common;` and imports what it uses, e.g.
 //! `use common::bf16::compare_bf16;`.
 //!
-//! Only code that was byte-for-byte identical (or identical modulo comments)
-//! across its copies lives here. Where copies genuinely diverged, the variant
+//! Apart from [`zip_writer`], shared from the start, only code that was
+//! byte-for-byte identical (or identical modulo comments) across its copies
+//! lives here. Where copies genuinely diverged, the variant
 //! is either kept local or selected by an explicit, named parameter (see
 //! [`bf16::SignedZero`]), never folded silently into one behaviour.
 //!
@@ -27,6 +28,9 @@
 //! - [`pth`]: crafted `.pth` state dicts (zero strides, aliased storages) for
 //!   the hostile-input suites.
 //! - [`bench`]: timing and fixture helpers for the `bench_*_adhoc` harnesses.
+//! - [`zip_writer`]: the test-only `ZIP` writer behind every `.npz` / `.pth`
+//!   fixture. Its source is `src/parse/zip/test_writer.rs`, shared with the
+//!   library's own tests and the benches.
 
 // Each test crate compiles this whole module but calls only the helpers it
 // needs, so any one crate sees most of them as unused. `dead_code` here is
@@ -57,3 +61,6 @@ pub mod fixture;
 pub mod gguf;
 pub mod heap;
 pub mod pth;
+/// See `src/parse/zip/test_writer.rs` for why the source lives under `src/`.
+#[path = "../../src/parse/zip/test_writer.rs"]
+pub mod zip_writer;

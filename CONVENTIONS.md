@@ -543,7 +543,7 @@ an eager multi-hundred-MB `with_capacity`.
 
 A constant cap bounds the *worst case*; it does not catch a value that is
 absurd *relative to the input at hand*. When the container already states how
-many bytes a region holds — a `ZIP` entry's uncompressed `size()`, the
+many bytes a region holds — a `ZIP` entry's declared uncompressed size, the
 remaining bytes in a length-prefixed stream, a block-format's
 `n_blocks × type_size` — cross-check the size you *derived* from other header
 fields (a shape product, an element count) against it, and reject the mismatch
@@ -558,7 +558,8 @@ Exemplars in this crate:
 - `GGUF` reader: every variable read is gated by `ensure_remaining(n)` against
   the captured `file_len` **before** the buffer is allocated (`src/parse/gguf.rs`).
 - `NPZ`: `read_array_data` rejects a shape-derived `data_bytes` exceeding the
-  `ZIP` entry's declared `size()` before the `vec!` (`src/parse/npz.rs`).
+  `ZIP` entry's declared uncompressed size (`entry_size`) before the `vec!`
+  (`src/parse/npz.rs`).
 - Vendored `ZIP` reader: `data_start` cross-checks each entry's
   `data_start + compressed_size` against the source length, and
   `read_central_directory` validates `cd_offset + cd_size ≤ total_len`, before

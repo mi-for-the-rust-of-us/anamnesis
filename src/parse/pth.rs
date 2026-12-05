@@ -3664,9 +3664,8 @@ fn build_entry_index(raw: &[u8], limits: &ParseLimits) -> crate::Result<EntryInd
     clippy::wildcard_enum_match_arm
 )]
 mod tests {
-    use std::io::Write;
-
     use super::*;
+    use crate::parse::zip::test_writer::{Method, archive};
 
     /// Unbounded limits for VM/helper tests that predate `ParseLimits`. A
     /// `static` (not a temporary) so `&UNBOUNDED_LIMITS` outlives the borrowing
@@ -4684,15 +4683,11 @@ mod tests {
     fn reject_zip_missing_data_pkl() {
         // Build a ZIP with a random entry but no data.pkl
         let tmp = tempfile::NamedTempFile::new().unwrap();
-        {
-            let file = std::fs::File::create(tmp.path()).unwrap();
-            let mut zip = zip::ZipWriter::new(file);
-            let options = zip::write::SimpleFileOptions::default()
-                .compression_method(zip::CompressionMethod::Stored);
-            zip.start_file("archive/not_a_pkl.txt", options).unwrap();
-            zip.write_all(b"hello").unwrap();
-            zip.finish().unwrap();
-        }
+        std::fs::write(
+            tmp.path(),
+            zip_with_entries(&[("archive/not_a_pkl.txt", Method::Stored, b"hello")]),
+        )
+        .unwrap();
         let err = parse_pth(tmp.path()).unwrap_err();
         let msg = err.to_string();
         assert!(
@@ -4705,15 +4700,12 @@ mod tests {
     #[test]
     fn reject_compressed_data_pkl() {
         let tmp = tempfile::NamedTempFile::new().unwrap();
-        {
-            let file = std::fs::File::create(tmp.path()).unwrap();
-            let mut zip = zip::ZipWriter::new(file);
-            let options = zip::write::SimpleFileOptions::default()
-                .compression_method(zip::CompressionMethod::Deflated);
-            zip.start_file("archive/data.pkl", options).unwrap();
-            zip.write_all(b"\x80\x02}.").unwrap(); // valid pickle: empty dict
-            zip.finish().unwrap();
-        }
+        std::fs::write(
+            tmp.path(),
+            // A valid pickle: the empty dict.
+            zip_with_entries(&[("archive/data.pkl", Method::Deflated, b"\x80\x02}.")]),
+        )
+        .unwrap();
         let err = parse_pth(tmp.path()).unwrap_err();
         let msg = err.to_string();
         // data.pkl is compressed → skipped by build_entry_index → "not found"
@@ -4724,21 +4716,11 @@ mod tests {
     }
 
     /// Builds an in-memory `.pth`-shaped ZIP from `(name, method, data)`
-    /// entries. Duplicate *suffixes* are expressed through distinct archive
-    /// prefixes (`a/data.pkl`, `b/data.pkl`), because the `zip` writer refuses
-    /// two identical names while the parser keys on the prefix-stripped suffix.
-    fn zip_with_entries(entries: &[(&str, zip::CompressionMethod, &[u8])]) -> Vec<u8> {
-        let mut cursor = std::io::Cursor::new(Vec::new());
-        {
-            let mut zip = zip::ZipWriter::new(&mut cursor);
-            for &(name, method, data) in entries {
-                let opts = zip::write::SimpleFileOptions::default().compression_method(method);
-                zip.start_file(name, opts).unwrap();
-                zip.write_all(data).unwrap();
-            }
-            zip.finish().unwrap();
-        }
-        cursor.into_inner()
+    /// entries. The duplicate tests below name a suffix twice through distinct
+    /// archive prefixes (`a/data.pkl`, `b/data.pkl`), because the parser keys
+    /// on the prefix-stripped suffix: two different full names still collide.
+    fn zip_with_entries(entries: &[(&str, Method, &[u8])]) -> Vec<u8> {
+        archive(entries).unwrap()
     }
 
     /// Asserts that every `.pth` entry path (owned-bytes parse, reader
@@ -4763,7 +4745,7 @@ mod tests {
     // first, so the two paths could interpret different pickles.
     #[test]
     fn duplicate_data_pkl_rejected_on_every_path() {
-        let stored = zip::CompressionMethod::Stored;
+        let stored = Method::Stored;
         let bytes = zip_with_entries(&[
             ("a/data.pkl", stored, EMPTY_DICT_PICKLE),
             ("b/data.pkl", stored, EMPTY_DICT_PICKLE),
@@ -4776,23 +4758,15 @@ mod tests {
     #[test]
     fn duplicate_data_pkl_across_compression_methods_rejected() {
         let bytes = zip_with_entries(&[
-            (
-                "a/data.pkl",
-                zip::CompressionMethod::Deflated,
-                EMPTY_DICT_PICKLE,
-            ),
-            (
-                "b/data.pkl",
-                zip::CompressionMethod::Stored,
-                EMPTY_DICT_PICKLE,
-            ),
+            ("a/data.pkl", Method::Deflated, EMPTY_DICT_PICKLE),
+            ("b/data.pkl", Method::Stored, EMPTY_DICT_PICKLE),
         ]);
         assert_duplicate_rejected_everywhere(&bytes, "data.pkl");
     }
 
     #[test]
     fn duplicate_byteorder_rejected_on_every_path() {
-        let stored = zip::CompressionMethod::Stored;
+        let stored = Method::Stored;
         let bytes = zip_with_entries(&[
             ("a/data.pkl", stored, EMPTY_DICT_PICKLE),
             ("a/byteorder", stored, b"little"),
@@ -4806,11 +4780,7 @@ mod tests {
     // `Io`, which Python maps to `OSError`.
     #[test]
     fn corrupt_deflate_data_pkl_is_parse_on_reader_path() {
-        let mut bytes = zip_with_entries(&[(
-            "a/data.pkl",
-            zip::CompressionMethod::Deflated,
-            &[0x42u8; 256],
-        )]);
+        let mut bytes = zip_with_entries(&[("a/data.pkl", Method::Deflated, &[0x42u8; 256])]);
         // Overwrite the compressed stream (which starts after the 30-byte
         // local header and the 10-byte name) with an invalid DEFLATE block
         // type (0b11 in bits 1-2 of the first byte).
@@ -4830,7 +4800,7 @@ mod tests {
         let mut pkl = b"\x80\x02(".to_vec();
         pkl.extend(std::iter::repeat_n(b'N', 4096));
         pkl.extend_from_slice(b"t}.");
-        let bytes = zip_with_entries(&[("a/data.pkl", zip::CompressionMethod::Deflated, &pkl)]);
+        let bytes = zip_with_entries(&[("a/data.pkl", Method::Deflated, &pkl)]);
 
         let tight = ParseLimits::default().with_max_decompression_ratio(2);
         let err =
@@ -4855,7 +4825,7 @@ mod tests {
         pkl.extend_from_slice(&payload_len.to_le_bytes());
         pkl.extend(std::iter::repeat_n(0xFFu8, payload_len as usize));
         pkl.push(b'.');
-        let bytes = zip_with_entries(&[("a/data.pkl", zip::CompressionMethod::Stored, &pkl)]);
+        let bytes = zip_with_entries(&[("a/data.pkl", Method::Stored, &pkl)]);
         let msg = parse_pth_bytes(bytes).unwrap_err().to_string();
         assert!(msg.contains("bytes of length 1048576"), "{msg}");
         assert!(msg.len() < 200, "error message is {} bytes", msg.len());
@@ -4873,7 +4843,7 @@ mod tests {
     // tensor owns; the parse path refuses it rather than picking one.
     #[test]
     fn duplicate_storage_entry_rejected_by_parse() {
-        let stored = zip::CompressionMethod::Stored;
+        let stored = Method::Stored;
         let bytes = zip_with_entries(&[
             ("a/data.pkl", stored, EMPTY_DICT_PICKLE),
             ("a/data/0", stored, &[0u8; 4]),
@@ -4890,22 +4860,13 @@ mod tests {
         // parse_pth should succeed — the empty storage entry is valid for
         // a model with no tensors (the pickle just needs to be parseable).
         let tmp = tempfile::NamedTempFile::new().unwrap();
-        {
-            let file = std::fs::File::create(tmp.path()).unwrap();
-            let mut zip = zip::ZipWriter::new(file);
-            let opts = zip::write::SimpleFileOptions::default()
-                .compression_method(zip::CompressionMethod::Stored);
-
+        let bytes = zip_with_entries(&[
             // data.pkl: PROTO 2, EMPTY_DICT, STOP → valid empty state_dict
-            zip.start_file("archive/data.pkl", opts).unwrap();
-            zip.write_all(b"\x80\x02}.").unwrap();
-
+            ("archive/data.pkl", Method::Stored, b"\x80\x02}."),
             // Empty storage entry (0 bytes)
-            zip.start_file("archive/data/0", opts).unwrap();
-            // write nothing — zero-length entry
-
-            zip.finish().unwrap();
-        }
+            ("archive/data/0", Method::Stored, b""),
+        ]);
+        std::fs::write(tmp.path(), bytes).unwrap();
         // Should parse successfully — empty dict, no tensors
         let parsed = parse_pth(tmp.path()).unwrap();
         assert!(
@@ -4957,21 +4918,8 @@ mod tests {
     /// archive bytes. Used to exercise the reader-generic path without
     /// depending on external fixtures.
     fn build_minimal_empty_pth() -> Vec<u8> {
-        let mut buf: Vec<u8> = Vec::new();
-        {
-            // INDEX: `&mut buf` is a writable byte sink; `zip::ZipWriter`
-            // requires `Write + Seek`, and `std::io::Cursor<&mut Vec<u8>>`
-            // satisfies both.
-            let cursor = std::io::Cursor::new(&mut buf);
-            let mut zip = zip::ZipWriter::new(cursor);
-            let opts = zip::write::SimpleFileOptions::default()
-                .compression_method(zip::CompressionMethod::Stored);
-            zip.start_file("archive/data.pkl", opts).unwrap();
-            // PROTO 2, EMPTY_DICT, STOP — valid empty `state_dict`.
-            zip.write_all(b"\x80\x02}.").unwrap();
-            zip.finish().unwrap();
-        }
-        buf
+        // PROTO 2, EMPTY_DICT, STOP — valid empty `state_dict`.
+        zip_with_entries(&[("archive/data.pkl", Method::Stored, b"\x80\x02}.")])
     }
 
     /// `inspect_pth_from_reader` over an in-memory `Cursor` returns the
@@ -5004,18 +4952,10 @@ mod tests {
     /// identically to the path-based parser.
     #[test]
     fn inspect_from_reader_honours_byteorder_entry() {
-        let mut buf: Vec<u8> = Vec::new();
-        {
-            let cursor = std::io::Cursor::new(&mut buf);
-            let mut zip = zip::ZipWriter::new(cursor);
-            let opts = zip::write::SimpleFileOptions::default()
-                .compression_method(zip::CompressionMethod::Stored);
-            zip.start_file("archive/data.pkl", opts).unwrap();
-            zip.write_all(b"\x80\x02}.").unwrap();
-            zip.start_file("archive/byteorder", opts).unwrap();
-            zip.write_all(b"little").unwrap();
-            zip.finish().unwrap();
-        }
+        let buf = zip_with_entries(&[
+            ("archive/data.pkl", Method::Stored, b"\x80\x02}."),
+            ("archive/byteorder", Method::Stored, b"little"),
+        ]);
         let info = inspect_pth_from_reader(std::io::Cursor::new(&buf)).unwrap();
         assert!(!info.big_endian);
         assert_eq!(info.tensor_count, 0);
@@ -5061,16 +5001,7 @@ mod tests {
     /// `data.pkl not found` diagnostic as the path-based parser.
     #[test]
     fn inspect_from_reader_rejects_missing_data_pkl() {
-        let mut buf: Vec<u8> = Vec::new();
-        {
-            let cursor = std::io::Cursor::new(&mut buf);
-            let mut zip = zip::ZipWriter::new(cursor);
-            let opts = zip::write::SimpleFileOptions::default()
-                .compression_method(zip::CompressionMethod::Stored);
-            zip.start_file("archive/not_a_pkl.txt", opts).unwrap();
-            zip.write_all(b"hello").unwrap();
-            zip.finish().unwrap();
-        }
+        let buf = zip_with_entries(&[("archive/not_a_pkl.txt", Method::Stored, b"hello")]);
         let err = inspect_pth_from_reader(std::io::Cursor::new(&buf)).unwrap_err();
         let msg = err.to_string();
         assert!(
@@ -5085,17 +5016,12 @@ mod tests {
     /// size, so the full pickle is recovered (`take` must not truncate it).
     #[test]
     fn inspect_from_reader_accepts_deflate_data_pkl() {
-        let mut buf: Vec<u8> = Vec::new();
-        {
-            let cursor = std::io::Cursor::new(&mut buf);
-            let mut zip = zip::ZipWriter::new(cursor);
-            let opts = zip::write::SimpleFileOptions::default()
-                .compression_method(zip::CompressionMethod::Deflated);
-            zip.start_file("archive/data.pkl", opts).unwrap();
-            // PROTO 2, EMPTY_DICT, STOP — a valid empty state_dict.
-            zip.write_all(&[0x80, 0x02, b'}', b'.']).unwrap();
-            zip.finish().unwrap();
-        }
+        // PROTO 2, EMPTY_DICT, STOP — a valid empty state_dict.
+        let buf = zip_with_entries(&[(
+            "archive/data.pkl",
+            Method::Deflated,
+            &[0x80, 0x02, b'}', b'.'],
+        )]);
         let info = inspect_pth_from_reader(std::io::Cursor::new(&buf)).unwrap();
         assert_eq!(info.tensor_count, 0);
     }
@@ -5106,18 +5032,9 @@ mod tests {
     /// identically.
     #[test]
     fn inspect_from_reader_accepts_older_prefix() {
-        let mut buf: Vec<u8> = Vec::new();
-        {
-            let cursor = std::io::Cursor::new(&mut buf);
-            let mut zip = zip::ZipWriter::new(cursor);
-            let opts = zip::write::SimpleFileOptions::default()
-                .compression_method(zip::CompressionMethod::Stored);
-            // Older-style prefix: `{model_name}/data.pkl` instead of
-            // `archive/data.pkl`.
-            zip.start_file("mymodel/data.pkl", opts).unwrap();
-            zip.write_all(b"\x80\x02}.").unwrap();
-            zip.finish().unwrap();
-        }
+        // Older-style prefix: `{model_name}/data.pkl` instead of
+        // `archive/data.pkl`.
+        let buf = zip_with_entries(&[("mymodel/data.pkl", Method::Stored, b"\x80\x02}.")]);
         let info = inspect_pth_from_reader(std::io::Cursor::new(&buf)).unwrap();
         assert_eq!(info.tensor_count, 0);
     }
@@ -5127,21 +5044,13 @@ mod tests {
     /// cap is a defensive boundary, not a post-read trim.
     #[test]
     fn inspect_from_reader_rejects_oversized_byteorder() {
-        let mut buf: Vec<u8> = Vec::new();
-        {
-            let cursor = std::io::Cursor::new(&mut buf);
-            let mut zip = zip::ZipWriter::new(cursor);
-            let opts = zip::write::SimpleFileOptions::default()
-                .compression_method(zip::CompressionMethod::Stored);
-            zip.start_file("archive/data.pkl", opts).unwrap();
-            zip.write_all(b"\x80\x02}.").unwrap();
+        let buf = zip_with_entries(&[
+            ("archive/data.pkl", Method::Stored, b"\x80\x02}."),
             // A `byteorder` of >64 bytes — the central directory will
-            // honestly report this size, so the cap fires.
-            zip.start_file("archive/byteorder", opts).unwrap();
-            // 80 ASCII zeros: way above the 64-byte ceiling.
-            zip.write_all(&[b'0'; 80]).unwrap();
-            zip.finish().unwrap();
-        }
+            // honestly report this size, so the cap fires. 80 ASCII zeros:
+            // way above the 64-byte ceiling.
+            ("archive/byteorder", Method::Stored, &[b'0'; 80]),
+        ]);
         let err = inspect_pth_from_reader(std::io::Cursor::new(&buf)).unwrap_err();
         let msg = err.to_string();
         assert!(
@@ -5177,18 +5086,10 @@ mod tests {
     /// identically to `inspect_pth_from_reader`.
     #[test]
     fn front_matter_from_reader_honours_byteorder_entry() {
-        let mut buf: Vec<u8> = Vec::new();
-        {
-            let cursor = std::io::Cursor::new(&mut buf);
-            let mut zip = zip::ZipWriter::new(cursor);
-            let opts = zip::write::SimpleFileOptions::default()
-                .compression_method(zip::CompressionMethod::Stored);
-            zip.start_file("archive/data.pkl", opts).unwrap();
-            zip.write_all(b"\x80\x02}.").unwrap();
-            zip.start_file("archive/byteorder", opts).unwrap();
-            zip.write_all(b"big").unwrap();
-            zip.finish().unwrap();
-        }
+        let buf = zip_with_entries(&[
+            ("archive/data.pkl", Method::Stored, b"\x80\x02}."),
+            ("archive/byteorder", Method::Stored, b"big"),
+        ]);
         let front = parse_pth_front_matter_from_reader(std::io::Cursor::new(&buf)).unwrap();
         assert!(front.big_endian);
         assert!(front.tensors.is_empty());
@@ -5218,16 +5119,7 @@ mod tests {
         assert!(err.to_string().contains("not a ZIP archive"));
 
         // Missing `data.pkl` entry.
-        let mut buf: Vec<u8> = Vec::new();
-        {
-            let cursor = std::io::Cursor::new(&mut buf);
-            let mut zip = zip::ZipWriter::new(cursor);
-            let opts = zip::write::SimpleFileOptions::default()
-                .compression_method(zip::CompressionMethod::Stored);
-            zip.start_file("archive/not_a_pkl.txt", opts).unwrap();
-            zip.write_all(b"hello").unwrap();
-            zip.finish().unwrap();
-        }
+        let buf = zip_with_entries(&[("archive/not_a_pkl.txt", Method::Stored, b"hello")]);
         let err = parse_pth_front_matter_from_reader(std::io::Cursor::new(&buf)).unwrap_err();
         let msg = err.to_string();
         assert!(
@@ -5243,18 +5135,10 @@ mod tests {
     /// `build_pth_inspect_info`).
     #[test]
     fn front_matter_inspect_matches_inspect_pth_from_reader() {
-        let mut buf: Vec<u8> = Vec::new();
-        {
-            let cursor = std::io::Cursor::new(&mut buf);
-            let mut zip = zip::ZipWriter::new(cursor);
-            let opts = zip::write::SimpleFileOptions::default()
-                .compression_method(zip::CompressionMethod::Stored);
-            zip.start_file("archive/data.pkl", opts).unwrap();
-            zip.write_all(b"\x80\x02}.").unwrap();
-            zip.start_file("archive/byteorder", opts).unwrap();
-            zip.write_all(b"little").unwrap();
-            zip.finish().unwrap();
-        }
+        let buf = zip_with_entries(&[
+            ("archive/data.pkl", Method::Stored, b"\x80\x02}."),
+            ("archive/byteorder", Method::Stored, b"little"),
+        ]);
 
         let front = parse_pth_front_matter_from_reader(std::io::Cursor::new(&buf)).unwrap();
         let summary_via_front = front.inspect();
@@ -5269,16 +5153,11 @@ mod tests {
     /// `inspect_pth_from_reader`.
     #[test]
     fn front_matter_from_reader_accepts_deflate_data_pkl() {
-        let mut buf: Vec<u8> = Vec::new();
-        {
-            let cursor = std::io::Cursor::new(&mut buf);
-            let mut zip = zip::ZipWriter::new(cursor);
-            let opts = zip::write::SimpleFileOptions::default()
-                .compression_method(zip::CompressionMethod::Deflated);
-            zip.start_file("archive/data.pkl", opts).unwrap();
-            zip.write_all(&[0x80, 0x02, b'}', b'.']).unwrap();
-            zip.finish().unwrap();
-        }
+        let buf = zip_with_entries(&[(
+            "archive/data.pkl",
+            Method::Deflated,
+            &[0x80, 0x02, b'}', b'.'],
+        )]);
         let front = parse_pth_front_matter_from_reader(std::io::Cursor::new(&buf)).unwrap();
         assert!(front.tensors.is_empty());
     }
@@ -5333,17 +5212,7 @@ mod tests {
     /// Builds a minimal `.pth` ZIP whose single `archive/data.pkl` entry holds
     /// `pkl` verbatim (STORED, so the central directory reports its true size).
     fn build_pth_with_pkl(pkl: &[u8]) -> Vec<u8> {
-        let mut buf: Vec<u8> = Vec::new();
-        {
-            let cursor = std::io::Cursor::new(&mut buf);
-            let mut zip = zip::ZipWriter::new(cursor);
-            let opts = zip::write::SimpleFileOptions::default()
-                .compression_method(zip::CompressionMethod::Stored);
-            zip.start_file("archive/data.pkl", opts).unwrap();
-            zip.write_all(pkl).unwrap();
-            zip.finish().unwrap();
-        }
-        buf
+        zip_with_entries(&[("archive/data.pkl", Method::Stored, pkl)])
     }
 
     /// `enforce_pkl_size_cap` accepts a declared size exactly at the cap and
