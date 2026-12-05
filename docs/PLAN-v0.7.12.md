@@ -127,8 +127,8 @@ the record); the `codspeed.yml` x86 change, which waits for CodSpeed's answer.
 
 | step | what | commit | state |
 |---|---|---|---|
-| 0 | this plan | (this commit) | done |
-| 1 | the writer | | |
+| 0 | this plan | `e4d182d` | done; draft PR #18 |
+| 1 | the writer | (this commit) | done: `tests/common/zip_writer.rs`, 8 round trips over both substrates; the `zip` bridge agrees with every archive it writes; 842 tests with all features, 202 default; clippy clean under all, default, none, `npz`-only and `pth`-only; rustdoc sweep clean |
 | 2 | the corpus | | |
 | 3 | port the in-crate fixtures | | |
 | 4 | port the out-of-crate fixtures | | |

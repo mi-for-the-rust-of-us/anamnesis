@@ -27,6 +27,8 @@
 //! - [`pth`]: crafted `.pth` state dicts (zero strides, aliased storages) for
 //!   the hostile-input suites.
 //! - [`bench`]: timing and fixture helpers for the `bench_*_adhoc` harnesses.
+//! - [`zip_writer`]: the test-only `ZIP` writer behind every `.npz` / `.pth`
+//!   fixture (also included by the `src/parse/zip.rs` tests and the benches).
 
 // Each test crate compiles this whole module but calls only the helpers it
 // needs, so any one crate sees most of them as unused. `dead_code` here is
@@ -57,3 +59,4 @@ pub mod fixture;
 pub mod gguf;
 pub mod heap;
 pub mod pth;
+pub mod zip_writer;

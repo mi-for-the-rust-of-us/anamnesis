@@ -20,6 +20,12 @@
 // a helper as unused. That is the per-target view, not a dead helper.
 #![allow(dead_code)]
 
+/// The test-only `ZIP` writer the `.npz` bench fixture is built with. One
+/// source file shared with `tests/common` and the `src/parse/zip.rs` tests, so
+/// the benches measure archives laid out exactly like the tests' archives.
+#[path = "../../tests/common/zip_writer.rs"]
+pub mod zip_writer;
+
 /// Fills a buffer with deterministic non-zero bytes via a Knuth
 /// multiplicative hash on the index. Avoids the all-zero pathology
 /// that some quantisation kernels short-circuit through their

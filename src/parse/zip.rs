@@ -1004,6 +1004,13 @@ pub(crate) fn strip_archive_prefix(name: &str) -> Cow<'_, str> {
     }
 }
 
+// The test-only writer every `.npz` / `.pth` fixture in this crate's tests is
+// built with. Its source lives in `tests/common` so the integration tests and
+// the benches share it; it inherits this module's `npz` / `pth` gate.
+#[cfg(test)]
+#[path = "../../tests/common/zip_writer.rs"]
+pub(crate) mod test_writer;
+
 #[cfg(test)]
 #[allow(
     clippy::panic,
@@ -1016,6 +1023,7 @@ pub(crate) fn strip_archive_prefix(name: &str) -> Cow<'_, str> {
 mod tests {
     use std::io::{Read, Write};
 
+    use super::test_writer::{EntryLayout, Method, ZipBuilder};
     use super::*;
 
     /// Builds an in-memory ZIP archive from `(name, method, data)` tuples using
@@ -1104,6 +1112,275 @@ mod tests {
                 assert_eq!(&archive[start..end], &expected[..], "data mismatch");
             }
         }
+    }
+
+    /// Reads `archive`'s index over both substrates (`SliceSource`, the mmap
+    /// path, and `ReaderSource`, the streaming path), asserts they agree entry
+    /// for entry, data offsets included, and returns it.
+    fn read_index(archive: &[u8]) -> Vec<ZipEntry> {
+        let mut slice_src = SliceSource::new(archive);
+        let from_slice = read_central_directory(&mut slice_src, &ParseLimits::unbounded())
+            .expect("slice-source read failed");
+        let mut reader_src = ReaderSource::new(std::io::Cursor::new(archive)).unwrap();
+        let from_reader = read_central_directory(&mut reader_src, &ParseLimits::unbounded())
+            .expect("reader-source read failed");
+        assert_eq!(
+            from_slice.len(),
+            from_reader.len(),
+            "substrates disagree on the entry count"
+        );
+        for (a, b) in from_slice.iter().zip(&from_reader) {
+            assert_eq!(
+                (
+                    &a.name,
+                    a.method,
+                    a.compressed_size,
+                    a.uncompressed_size,
+                    a.local_header_offset
+                ),
+                (
+                    &b.name,
+                    b.method,
+                    b.compressed_size,
+                    b.uncompressed_size,
+                    b.local_header_offset
+                ),
+                "substrates disagree on an entry"
+            );
+            assert_eq!(
+                data_start(&mut slice_src, a).unwrap(),
+                data_start(&mut reader_src, b).unwrap(),
+                "substrates disagree on the data offset of `{}`",
+                a.name
+            );
+        }
+        from_slice
+    }
+
+    /// The uncompressed bytes of `entry`: the raw slice for `STORED`, the
+    /// slice inflated through `flate2` for `DEFLATE`.
+    fn entry_payload(archive: &[u8], entry: &ZipEntry) -> Vec<u8> {
+        // CAST: u64 → usize, test archives are a few KiB; INDEX: `data_start`
+        // has already checked the range against the archive length.
+        let start = data_start(&mut SliceSource::new(archive), entry).unwrap() as usize;
+        let raw = &archive[start..start + entry.compressed_size as usize];
+        match entry.method {
+            Compression::Stored => raw.to_vec(),
+            Compression::Deflate => {
+                let mut out = Vec::new();
+                flate2::read::DeflateDecoder::new(raw)
+                    .read_to_end(&mut out)
+                    .unwrap();
+                out
+            }
+            Compression::Unsupported(tag) => {
+                panic!("entry `{}` uses unsupported method {tag}", entry.name)
+            }
+        }
+    }
+
+    /// `CRC-32` of `data`, computed on the read side, independently of the
+    /// writer's own record.
+    fn crc32(data: &[u8]) -> u32 {
+        let mut crc = flate2::Crc::new();
+        crc.update(data);
+        crc.sum()
+    }
+
+    /// Finishes `zip` and asserts the vendored reader sees exactly what was
+    /// written: the entry count, then per entry the name, method, both sizes,
+    /// the local-header offset and the data offset the writer recorded, and a
+    /// payload equal to `payloads[i]` whose read-side `CRC-32` matches the
+    /// header's. Returns the archive.
+    fn assert_writer_round_trip(zip: ZipBuilder, payloads: &[&[u8]]) -> Vec<u8> {
+        let layout: Vec<EntryLayout> = zip.layout().to_vec();
+        let archive = zip.finish().expect("writer failed");
+        let entries = read_index(&archive);
+        assert_eq!(entries.len(), layout.len(), "entry count");
+        assert_eq!(
+            payloads.len(),
+            layout.len(),
+            "test setup: one payload per entry"
+        );
+        for ((entry, written), payload) in entries.iter().zip(&layout).zip(payloads) {
+            let name = &written.name;
+            let method = match written.method {
+                Method::Stored => Compression::Stored,
+                Method::Deflated => Compression::Deflate,
+            };
+            assert_eq!(&entry.name, name, "name");
+            assert_eq!(entry.method, method, "method of `{name}`");
+            assert_eq!(
+                entry.compressed_size, written.compressed_size,
+                "compressed size of `{name}`"
+            );
+            assert_eq!(
+                entry.uncompressed_size, written.uncompressed_size,
+                "uncompressed size of `{name}`"
+            );
+            assert_eq!(
+                entry.local_header_offset, written.header_offset,
+                "local header offset of `{name}`"
+            );
+            assert_eq!(
+                data_start(&mut SliceSource::new(&archive), entry).unwrap(),
+                written.data_start,
+                "data offset of `{name}`"
+            );
+            let bytes = entry_payload(&archive, entry);
+            assert_eq!(bytes.as_slice(), *payload, "payload of `{name}`");
+            assert_eq!(crc32(&bytes), written.crc32, "CRC-32 of `{name}`");
+        }
+        archive
+    }
+
+    /// `ZipBuilder` adds every `(name, method, payload)` in order.
+    fn builder_with(mut zip: ZipBuilder, entries: &[(&str, Method, &[u8])]) -> ZipBuilder {
+        for (name, method, data) in entries {
+            zip.add(name, *method, data).unwrap();
+        }
+        zip
+    }
+
+    // The writer's own round trips. The writer is not an oracle (the corpus
+    // under `tests/fixtures/zip_reference/` is), but every fixture in the
+    // crate's tests is built with it, so what it writes must read back as
+    // written, over both substrates.
+
+    #[test]
+    fn writer_stored_entries_round_trip() {
+        let entries: [(&str, Method, &[u8]); 4] = [
+            ("archive/data.pkl", Method::Stored, b"PKL-STREAM"),
+            ("archive/byteorder", Method::Stored, b"little"),
+            ("archive/data/0", Method::Stored, &[1u8; 64]),
+            ("archive/data/1", Method::Stored, &[2u8; 128]),
+        ];
+        let zip = builder_with(ZipBuilder::new(), &entries);
+        // Without ZIP64 there is no extra field: the data follows the name.
+        // Fixtures that patch bytes at a computed offset rely on this.
+        // CAST: usize → u64, lossless widening of a name length.
+        for written in zip.layout() {
+            assert_eq!(
+                written.data_start,
+                written.header_offset + 30 + written.name.len() as u64
+            );
+        }
+        let payloads: Vec<&[u8]> = entries.iter().map(|e| e.2).collect();
+        let archive = assert_writer_round_trip(zip, &payloads);
+        assert_matches_zip_crate(&archive);
+    }
+
+    #[test]
+    fn writer_deflated_entries_round_trip() {
+        // One compressible payload (DEFLATE shrinks it, so the two sizes
+        // differ) and one incompressible one (DEFLATE grows it slightly).
+        let runs = vec![0xABu8; 4096];
+        // CAST: u32 → u8, deliberate truncation to a byte pattern.
+        let varied: Vec<u8> = (0..1500u32)
+            .map(|k| (k.wrapping_mul(2_654_435_761) >> 24) as u8)
+            .collect();
+        let entries: [(&str, Method, &[u8]); 2] = [
+            ("weight.npy", Method::Deflated, &runs),
+            ("varied.npy", Method::Deflated, &varied),
+        ];
+        let zip = builder_with(ZipBuilder::new(), &entries);
+        // INDEX: two entries were just added.
+        let first = zip.layout()[0].clone();
+        assert!(first.compressed_size < first.uncompressed_size);
+        let payloads: Vec<&[u8]> = entries.iter().map(|e| e.2).collect();
+        let archive = assert_writer_round_trip(zip, &payloads);
+        assert_matches_zip_crate(&archive);
+    }
+
+    #[test]
+    fn writer_mixed_methods_round_trip() {
+        let entries: [(&str, Method, &[u8]); 3] = [
+            ("a.npy", Method::Stored, b"stored bytes"),
+            ("b.npy", Method::Deflated, &[0u8; 2048]),
+            ("c.npy", Method::Stored, &[9u8; 33]),
+        ];
+        let zip = builder_with(ZipBuilder::new(), &entries);
+        let payloads: Vec<&[u8]> = entries.iter().map(|e| e.2).collect();
+        let archive = assert_writer_round_trip(zip, &payloads);
+        assert_matches_zip_crate(&archive);
+    }
+
+    #[test]
+    fn writer_zip64_round_trip() {
+        let entries: [(&str, Method, &[u8]); 3] = [
+            ("archive/data.pkl", Method::Stored, b"zip64 stream"),
+            ("archive/data/0", Method::Stored, &[7u8; 256]),
+            ("archive/data/1", Method::Deflated, &[3u8; 1000]),
+        ];
+        let zip = builder_with(ZipBuilder::zip64(), &entries);
+        // The local ZIP64 extra field is 20 bytes (4 of header, 16 of sizes).
+        // CAST: usize → u64, lossless widening of a name length.
+        for written in zip.layout() {
+            assert_eq!(
+                written.data_start,
+                written.header_offset + 30 + written.name.len() as u64 + 20
+            );
+        }
+        let payloads: Vec<&[u8]> = entries.iter().map(|e| e.2).collect();
+        let archive = assert_writer_round_trip(zip, &payloads);
+        assert_matches_zip_crate(&archive);
+    }
+
+    #[test]
+    fn writer_empty_archive_round_trip() {
+        let archive = assert_writer_round_trip(ZipBuilder::new(), &[]);
+        // Nothing but the 22-byte end-of-central-directory record.
+        assert_eq!(archive.len(), 22);
+        assert_matches_zip_crate(&archive);
+    }
+
+    #[test]
+    fn writer_zero_length_entries_round_trip() {
+        let entries: [(&str, Method, &[u8]); 2] = [
+            ("empty", Method::Stored, b""),
+            ("empty.z", Method::Deflated, b""),
+        ];
+        let zip = builder_with(ZipBuilder::new(), &entries);
+        let payloads: Vec<&[u8]> = entries.iter().map(|e| e.2).collect();
+        let archive = assert_writer_round_trip(zip, &payloads);
+        assert_matches_zip_crate(&archive);
+    }
+
+    #[test]
+    fn writer_keeps_duplicate_names() {
+        // The `zip` crate refused a second entry of the same name, so fixtures
+        // that need one used to patch bytes. The format allows it, and so does
+        // this writer. No `zip`-crate bridge here: its by-name lookup cannot
+        // tell the two entries apart.
+        let entries: [(&str, Method, &[u8]); 2] = [
+            ("a.npy", Method::Stored, b"first"),
+            ("a.npy", Method::Stored, b"second"),
+        ];
+        let zip = builder_with(ZipBuilder::new(), &entries);
+        let payloads: Vec<&[u8]> = entries.iter().map(|e| e.2).collect();
+        assert_writer_round_trip(zip, &payloads);
+    }
+
+    #[test]
+    fn writer_refuses_what_it_cannot_declare() {
+        // 65,534 entries is the most a 16-bit count can declare before it
+        // reaches the `0xFFFF` sentinel that means "see the ZIP64 end record",
+        // which this writer never writes.
+        let mut zip = ZipBuilder::new();
+        for i in 0..65_534u32 {
+            zip.add(&format!("{i}"), Method::Stored, b"").unwrap();
+        }
+        let err = zip.add("one-too-many", Method::Stored, b"").unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+        let archive = zip.finish().unwrap();
+        assert_eq!(read_index(&archive).len(), 65_534);
+
+        // A name past the 16-bit length field.
+        let long_name = "n".repeat(65_536);
+        let err = ZipBuilder::new()
+            .add(&long_name, Method::Stored, b"")
+            .unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
     }
 
     #[test]
