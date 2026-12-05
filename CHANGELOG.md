@@ -5,6 +5,28 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **A reference corpus for the `ZIP` container reader** behind `.npz` and
+  `.pth`, in `tests/fixtures/zip_reference/`. Its archives are written by the
+  tools that write real model files: Python's `zipfile` (stored, deflated,
+  mixed, `force_zip64`, a comment, an empty archive, an unseekable stream),
+  `numpy.savez`, `numpy.savez_compressed` and `torch.save`. They carry layouts
+  the reader had never been checked against, because its previous oracle, the
+  `zip` crate, only ever read archives it had written itself: a ZIP64 extra
+  field in the local header and not the central directory (numpy), data
+  descriptors, and `torch.save`'s 64-byte data alignment with a ZIP64 end
+  record. A 256-archive random sweep and four committed real fixtures complete
+  it. `manifest.json` records what `zipfile` and the raw bytes say about every
+  entry, and the in-crate `zip_corpus_*` tests check the reader against it
+  field by field, payloads included. The reader agreed with all of it
+  unchanged. `generate_zip.py --check` re-derives the manifest from the
+  committed archives with nothing but Python.
+- **`verify-claims` runs a 13th suite**, `lib/zip_corpus`: the corpus check
+  above, run from the library crate because the reader is crate-private.
+
 ## [0.7.11] - 2026-11-07
 
 ### Added

@@ -74,8 +74,8 @@ required.
    sweep ported from the Rust LCG, as `[u32 LE length][archive]` records. `manifest.json`
    records the generator versions and, per entry, name, method, sizes, CRC-32,
    `header_offset` and `data_start` (`header_offset + 30` + the local header's own name and
-   extra lengths, read from the bytes). The five committed real fixtures (three AlgZoo `.pth`,
-   the Gemma Scope `.npz`, the fuzz-regression `.pth`) are listed in place. The generator
+   extra lengths, read from the bytes). The four committed real fixtures (three AlgZoo `.pth`,
+   the Gemma Scope `.npz`) are listed in place. The generator
    reads every entry back with `zipfile` and checks its CRC. In `zip.rs`, the `zip_corpus_*`
    tests read every archive over both substrates and compare it field by field with the
    manifest, payloads by length and CRC; the sweep test regenerates the LCG spec in Rust and
@@ -119,7 +119,13 @@ disagreement is a bug for its own commit); Info-ZIP or 7-Zip archives (optional 
 ROADMAP, not needed: three independent writers already); the three gitignored
 `tests/fixtures/pth_benchmark/` files, which cannot be in a committed manifest; a ZIP64 EOCD
 written by `zipfile`, which only writes one past 65,535 entries or 4 GiB (`torch.save` covers
-the record); the `codspeed.yml` x86 change, which waits for CodSpeed's answer.
+the record); the `codspeed.yml` x86 change, which waits for CodSpeed's answer. Found while
+building the corpus and left out with a reason in the generator's docstring: the
+fuzz-regression `.pth`, a libFuzzer mutation whose `archive/data.pkl` CRC no longer matches,
+so `zipfile` rejects it and it cannot have a reference answer; and an archive comment holding
+a fake `PK\x05\x06` signature, which `zipfile` itself cannot read (its EOCD search takes the
+last occurrence of the signature), while the vendored reader accepts only a position whose
+comment length runs exactly to the end of the file.
 
 ---
 
@@ -128,8 +134,8 @@ the record); the `codspeed.yml` x86 change, which waits for CodSpeed's answer.
 | step | what | commit | state |
 |---|---|---|---|
 | 0 | this plan | `e4d182d` | done; draft PR #18 |
-| 1 | the writer | (this commit) | done: `tests/common/zip_writer.rs`, 8 round trips over both substrates; the `zip` bridge agrees with every archive it writes; 842 tests with all features, 202 default; clippy clean under all, default, none, `npz`-only and `pth`-only; rustdoc sweep clean |
-| 2 | the corpus | | |
+| 1 | the writer | `d1c37a8` | done: `tests/common/zip_writer.rs`, 8 round trips over both substrates; the `zip` bridge agrees with every archive it writes; 842 tests with all features, 202 default; clippy clean under all, default, none, `npz`-only and `pth`-only; rustdoc sweep clean |
+| 2 | the corpus | (this commit) | done: 10 generated archives (1.20 MiB with `sweep.bin` and the manifest), 4 real fixtures, the 256-archive sweep (1,143 entries); the reader agreed with all of it unchanged, and so did the `zip` bridge; `generate_zip.py --check` needs only the standard library; `verify-claims.ps1` prints 13 PASS lines; 845 tests with all features, 202 default; clippy clean under all five feature sets; rustdoc sweep clean |
 | 3 | port the in-crate fixtures | | |
 | 4 | port the out-of-crate fixtures | | |
 | 5 | drop `zip` | | |

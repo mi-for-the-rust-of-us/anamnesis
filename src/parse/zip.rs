@@ -1383,6 +1383,308 @@ mod tests {
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
     }
 
+    // The reference corpus (Phase 7.12). Archives written by Python's
+    // `zipfile`, `numpy.savez` and `torch.save`, the four committed real
+    // `.pth` / `.npz` fixtures, and the 256-archive random sweep, with a
+    // manifest of what `zipfile` and the raw bytes say about every entry:
+    // `tests/fixtures/zip_reference/generate_zip.py` wrote both. These tests
+    // are what `scripts/verify-claims` runs as its `lib/zip_corpus` suite,
+    // which selects them by the `zip_corpus` prefix of their names.
+
+    /// `tests/fixtures/zip_reference/manifest.json`.
+    #[derive(serde::Deserialize)]
+    struct CorpusManifest {
+        /// The archives written by the generator, then the real fixtures.
+        archives: Vec<CorpusArchive>,
+        /// The random sweep.
+        sweep: CorpusSweep,
+    }
+
+    /// One archive of the corpus.
+    #[derive(serde::Deserialize)]
+    struct CorpusArchive {
+        /// Path relative to `tests/fixtures/zip_reference/`.
+        path: String,
+        /// The tool that wrote it, for messages.
+        writer: String,
+        /// Its entries, in central-directory order.
+        entries: Vec<CorpusEntry>,
+    }
+
+    /// The sweep: `[u32 LE length][archive]` records in one file.
+    #[derive(serde::Deserialize)]
+    struct CorpusSweep {
+        /// Path relative to `tests/fixtures/zip_reference/`.
+        path: String,
+        /// One record per archive, in file order.
+        archives: Vec<CorpusSweepArchive>,
+    }
+
+    /// One sweep archive's entries.
+    #[derive(serde::Deserialize)]
+    struct CorpusSweepArchive {
+        /// Its entries, in central-directory order.
+        entries: Vec<CorpusEntry>,
+    }
+
+    /// What the producer's reader and the bytes say about one entry.
+    #[derive(serde::Deserialize)]
+    struct CorpusEntry {
+        /// The entry name.
+        name: String,
+        /// The compression method tag: 0 (`STORED`) or 8 (`DEFLATE`).
+        method: u16,
+        /// Bytes in the archive.
+        compressed_size: u64,
+        /// Bytes once inflated.
+        uncompressed_size: u64,
+        /// `CRC-32` of the uncompressed bytes, from the central directory.
+        crc32: u32,
+        /// Absolute offset of the local file header.
+        header_offset: u64,
+        /// Absolute offset of the first data byte, from the local header's
+        /// own name and extra lengths.
+        data_start: u64,
+    }
+
+    /// `tests/fixtures/zip_reference/`.
+    fn corpus_dir() -> std::path::PathBuf {
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests")
+            .join("fixtures")
+            .join("zip_reference")
+    }
+
+    /// The parsed corpus manifest.
+    fn corpus_manifest() -> CorpusManifest {
+        let json = std::fs::read_to_string(corpus_dir().join("manifest.json"))
+            .expect("read tests/fixtures/zip_reference/manifest.json");
+        serde_json::from_str(&json).expect("parse the corpus manifest")
+    }
+
+    /// A [`Compression`]'s tag, as the manifest records it.
+    const fn method_tag(method: Compression) -> u16 {
+        match method {
+            Compression::Stored => 0,
+            Compression::Deflate => 8,
+            Compression::Unsupported(tag) => tag,
+        }
+    }
+
+    /// Asserts the vendored reader, over both substrates, sees `archive`
+    /// exactly as the manifest records it: the entry count, then per entry the
+    /// name, method, both sizes, the local-header offset, the data offset, and
+    /// a payload of the recorded length whose `CRC-32` is the recorded one.
+    fn assert_matches_manifest(archive: &[u8], expected: &[CorpusEntry], label: &str) {
+        let entries = read_index(archive);
+        assert_eq!(entries.len(), expected.len(), "{label}: entry count");
+        for (entry, want) in entries.iter().zip(expected) {
+            let name = &want.name;
+            assert_eq!(&entry.name, name, "{label}: name");
+            assert_eq!(
+                method_tag(entry.method),
+                want.method,
+                "{label}: method of `{name}`"
+            );
+            assert_eq!(
+                entry.compressed_size, want.compressed_size,
+                "{label}: compressed size of `{name}`"
+            );
+            assert_eq!(
+                entry.uncompressed_size, want.uncompressed_size,
+                "{label}: uncompressed size of `{name}`"
+            );
+            assert_eq!(
+                entry.local_header_offset, want.header_offset,
+                "{label}: local header offset of `{name}`"
+            );
+            assert_eq!(
+                data_start(&mut SliceSource::new(archive), entry).unwrap(),
+                want.data_start,
+                "{label}: data offset of `{name}`"
+            );
+            let payload = entry_payload(archive, entry);
+            // CAST: usize → u64, lossless widening of a payload length.
+            assert_eq!(
+                payload.len() as u64,
+                want.uncompressed_size,
+                "{label}: inflated length of `{name}`"
+            );
+            assert_eq!(crc32(&payload), want.crc32, "{label}: CRC-32 of `{name}`");
+        }
+    }
+
+    /// Splits the sweep file into its archives: `[u32 LE length][archive]`.
+    fn unpack_sweep(mut rest: &[u8]) -> Vec<&[u8]> {
+        let mut archives = Vec::new();
+        while !rest.is_empty() {
+            let (len, tail) = rest.split_at(4);
+            // CAST: u32 → usize, lossless widening on supported targets.
+            let len = u32::from_le_bytes(len.try_into().unwrap()) as usize;
+            let (archive, tail) = tail.split_at(len);
+            archives.push(archive);
+            rest = tail;
+        }
+        archives
+    }
+
+    /// The sweep's 256 archives as `(name, method, payload)` entries, drawn
+    /// from the 64-bit LCG the generator ports bit for bit: per archive 1-8
+    /// entries; per entry an optional `archive/` prefix, a length below 2048,
+    /// a payload that is a run of `0xAB` or `(k + next(251)) % 256`, and
+    /// `STORED` or `DEFLATE`, in that call order.
+    fn sweep_spec() -> Vec<Vec<(String, Compression, Vec<u8>)>> {
+        let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
+        let mut next = |bound: u64| -> u64 {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (state >> 33) % bound.max(1)
+        };
+        let mut archives = Vec::with_capacity(256);
+        for _ in 0..256 {
+            let n_entries = next(8) + 1;
+            let mut entries = Vec::new();
+            for i in 0..n_entries {
+                let prefix = if next(2) == 0 { "archive/" } else { "" };
+                let name = format!("{prefix}entry_{i}");
+                let len = usize::try_from(next(2048)).unwrap();
+                let data: Vec<u8> = if next(2) == 0 {
+                    vec![0xAB; len]
+                } else {
+                    // CAST: usize → u64, lossless widening of an index.
+                    (0..len)
+                        .map(|k| u8::try_from((k as u64 + next(251)) % 256).unwrap())
+                        .collect()
+                };
+                let method = if next(2) == 0 {
+                    Compression::Stored
+                } else {
+                    Compression::Deflate
+                };
+                entries.push((name, method, data));
+            }
+            archives.push(entries);
+        }
+        archives
+    }
+
+    #[test]
+    fn zip_corpus_python_writers() {
+        let manifest = corpus_manifest();
+        // Ten written by the generator, four real fixtures.
+        assert_eq!(manifest.archives.len(), 14, "corpus archive count");
+        for archive in &manifest.archives {
+            let bytes = std::fs::read(corpus_dir().join(&archive.path))
+                .unwrap_or_else(|e| panic!("read {}: {e}", archive.path));
+            let label = format!("{} ({})", archive.path, archive.writer);
+            assert_matches_manifest(&bytes, &archive.entries, &label);
+            assert_matches_zip_crate(&bytes);
+        }
+    }
+
+    #[test]
+    fn zip_corpus_sweep() {
+        let manifest = corpus_manifest();
+        let file = std::fs::read(corpus_dir().join(&manifest.sweep.path)).unwrap();
+        let archives = unpack_sweep(&file);
+        let spec = sweep_spec();
+        assert_eq!(archives.len(), 256, "archives in sweep.bin");
+        assert_eq!(
+            manifest.sweep.archives.len(),
+            256,
+            "sweep archives in the manifest"
+        );
+        for (i, ((archive, want), spec)) in archives
+            .iter()
+            .zip(&manifest.sweep.archives)
+            .zip(&spec)
+            .enumerate()
+        {
+            let label = format!("sweep[{i}]");
+            assert_matches_manifest(archive, &want.entries, &label);
+            // The archive encodes exactly the spec the LCG draws, which also
+            // proves the generator's port of the LCG.
+            let entries = read_index(archive);
+            assert_eq!(entries.len(), spec.len(), "{label}: entry count vs spec");
+            for (entry, (name, method, data)) in entries.iter().zip(spec) {
+                assert_eq!(&entry.name, name, "{label}: name vs spec");
+                assert_eq!(entry.method, *method, "{label}: method of `{name}` vs spec");
+                assert_eq!(
+                    &entry_payload(archive, entry),
+                    data,
+                    "{label}: payload of `{name}` vs spec"
+                );
+            }
+            assert_matches_zip_crate(archive);
+        }
+    }
+
+    #[test]
+    fn zip_corpus_covers_the_layouts_it_claims() {
+        // Guards the corpus itself: a regeneration that lost one of these
+        // layouts would leave the reader unchecked against it while every
+        // other test stayed green.
+        let manifest = corpus_manifest();
+        let archive = |path: &str| {
+            manifest
+                .archives
+                .iter()
+                .find(|a| a.path == path)
+                .unwrap_or_else(|| panic!("{path} missing from the corpus manifest"))
+        };
+        let bytes = |path: &str| std::fs::read(corpus_dir().join(path)).unwrap();
+        // CAST: usize → u64, lossless widening of a name length.
+        let local_extra_len =
+            |e: &CorpusEntry| e.data_start - e.header_offset - 30 - e.name.len() as u64;
+        // CAST: u64 → usize, corpus archives are a few KiB; INDEX: the reader
+        // tests above check every header offset lies inside its archive.
+        let flags = |data: &[u8], e: &CorpusEntry| {
+            let at = e.header_offset as usize + 6;
+            u16::from_le_bytes([data[at], data[at + 1]])
+        };
+        let has_zip64_eocd = |data: &[u8]| data.windows(4).any(|w| w == b"PK\x06\x06");
+
+        // A ZIP64 extra field in the local header (20 bytes) and not the
+        // central one: numpy's `savez` and `zipfile`'s `force_zip64`.
+        for path in [
+            "numpy_savez.npz",
+            "numpy_savez_compressed.npz",
+            "zipfile_zip64.zip",
+        ] {
+            for e in &archive(path).entries {
+                assert_eq!(
+                    local_extra_len(e),
+                    20,
+                    "{path}: local extra of `{}`",
+                    e.name
+                );
+            }
+        }
+        // Data descriptors (flag bit 3): `zipfile` on an unseekable stream.
+        let streamed = bytes("zipfile_streamed.zip");
+        for e in &archive("zipfile_streamed.zip").entries {
+            assert_ne!(flags(&streamed, e) & 0x0008, 0, "streamed `{}`", e.name);
+        }
+        // `torch.save`: 64-byte-aligned data, data descriptors, a ZIP64 end
+        // record, on the generated archive and on a real one.
+        for path in ["torch_save.pth", "../pth_reference/algzoo_rnn_small.pth"] {
+            let data = bytes(path);
+            assert!(has_zip64_eocd(&data), "{path}: ZIP64 end record");
+            for e in &archive(path).entries {
+                assert_eq!(e.data_start % 64, 0, "{path}: alignment of `{}`", e.name);
+                assert_ne!(flags(&data, e) & 0x0008, 0, "{path}: descriptor flag");
+            }
+        }
+        // An archive comment: the end record is not the file's last 22 bytes.
+        let commented = bytes("zipfile_comment.zip");
+        assert!(!commented.ends_with(&[0, 0]), "comment length is zero");
+        assert!(
+            !commented[commented.len() - 22..].starts_with(b"PK\x05\x06"),
+            "the end record should be followed by its comment"
+        );
+    }
+
     #[test]
     fn single_stored_entry_matches_zip() {
         let archive = build_zip(&[(
