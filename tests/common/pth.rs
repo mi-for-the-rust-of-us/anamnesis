@@ -9,7 +9,7 @@
 //! the pickle opcodes a `state_dict` save emits, and wraps them in the `STORED`
 //! `ZIP` layout `torch.save` uses (`archive/data.pkl`, `archive/data/<key>`).
 
-use std::io::Write;
+use super::zip_writer::{Method, ZipBuilder};
 
 /// One tensor of a state dict: `name → _rebuild_tensor_v2(storage, offset,
 /// shape, strides)`.
@@ -106,22 +106,16 @@ pub fn aliased_state_dict_pickle(tensor: &TensorSpec<'_>, count: usize) -> Vec<u
 /// A `.pth` archive: `archive/data.pkl`, then `archive/data/<key>` for each
 /// storage, then `archive/byteorder` if given, all `STORED`.
 pub fn pth_archive(pkl: &[u8], storages: &[(&str, &[u8])], byteorder: Option<&[u8]>) -> Vec<u8> {
-    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::<u8>::new()));
-    let options = zip::write::SimpleFileOptions::default()
-        .compression_method(zip::CompressionMethod::Stored)
-        .large_file(false);
-    zip.start_file("archive/data.pkl", options).unwrap();
-    zip.write_all(pkl).unwrap();
+    let mut zip = ZipBuilder::new();
+    zip.add("archive/data.pkl", Method::Stored, pkl).unwrap();
     for (key, bytes) in storages {
-        zip.start_file(format!("archive/data/{key}"), options)
+        zip.add(&format!("archive/data/{key}"), Method::Stored, bytes)
             .unwrap();
-        zip.write_all(bytes).unwrap();
     }
     if let Some(order) = byteorder {
-        zip.start_file("archive/byteorder", options).unwrap();
-        zip.write_all(order).unwrap();
+        zip.add("archive/byteorder", Method::Stored, order).unwrap();
     }
-    zip.finish().unwrap().into_inner()
+    zip.finish().unwrap()
 }
 
 /// A one-tensor `.pth` of `U8` elements over a single storage `"0"`.

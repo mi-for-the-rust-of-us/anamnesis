@@ -48,9 +48,8 @@
 
 mod common;
 
-use std::io::Write;
-
 use common::heap::dhat_lock;
+use common::zip_writer::{Method, ZipBuilder};
 
 #[global_allocator]
 static ALLOC: dhat::Alloc = dhat::Alloc;
@@ -60,22 +59,19 @@ static ALLOC: dhat::Alloc = dhat::Alloc;
 /// `STOP`). The tensor-data entries are unreferenced by the pickle, so
 /// `parse_pth` indexes all `n + 1` entries but extracts zero tensors.
 fn build_many_entry_pth(n: usize) -> tempfile::NamedTempFile {
-    let tmp = tempfile::NamedTempFile::new().unwrap();
-    {
-        let file = std::fs::File::create(tmp.path()).unwrap();
-        let mut writer = zip::ZipWriter::new(file);
-        let opts = zip::write::SimpleFileOptions::default()
-            .compression_method(zip::CompressionMethod::Stored);
-        writer.start_file("archive/data.pkl", opts).unwrap();
-        writer.write_all(&[0x80, 0x02, b'}', b'.']).unwrap();
-        for i in 0..n {
-            writer
-                .start_file(format!("archive/data/{i}"), opts)
-                .unwrap();
-            writer.write_all(&[0u8]).unwrap();
-        }
-        writer.finish().unwrap();
+    let mut zip = ZipBuilder::new();
+    zip.add(
+        "archive/data.pkl",
+        Method::Stored,
+        &[0x80, 0x02, b'}', b'.'],
+    )
+    .unwrap();
+    for i in 0..n {
+        zip.add(&format!("archive/data/{i}"), Method::Stored, &[0u8])
+            .unwrap();
     }
+    let tmp = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(tmp.path(), zip.finish().unwrap()).unwrap();
     tmp
 }
 
