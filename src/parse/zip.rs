@@ -1021,44 +1021,24 @@ pub(crate) mod test_writer;
     clippy::cast_possible_truncation
 )]
 mod tests {
-    use std::io::{Read, Write};
+    use std::io::Read;
 
     use super::test_writer::{EntryLayout, Method, ZipBuilder};
     use super::*;
 
-    /// Builds an in-memory ZIP archive from `(name, method, data)` tuples using
-    /// the `zip` crate (the differential oracle / fixture writer).
-    fn build_zip(entries: &[(&str, ::zip::CompressionMethod, &[u8])]) -> Vec<u8> {
-        let mut buf = Vec::new();
-        {
-            let cursor = std::io::Cursor::new(&mut buf);
-            let mut writer = ::zip::ZipWriter::new(cursor);
-            for (name, method, data) in entries {
-                let opts = ::zip::write::SimpleFileOptions::default().compression_method(*method);
-                writer.start_file(*name, opts).unwrap();
-                writer.write_all(data).unwrap();
-            }
-            writer.finish().unwrap();
-        }
-        buf
+    /// Builds an in-memory ZIP archive from `(name, method, data)` tuples with
+    /// the test writer.
+    fn build_zip(entries: &[(&str, Method, &[u8])]) -> Vec<u8> {
+        super::test_writer::archive(entries).unwrap()
     }
 
-    /// Builds a ZIP archive forcing ZIP64 extra fields on every entry.
+    /// Builds a STORED ZIP archive with a `ZIP64` extra field on every entry.
     fn build_zip64(entries: &[(&str, &[u8])]) -> Vec<u8> {
-        let mut buf = Vec::new();
-        {
-            let cursor = std::io::Cursor::new(&mut buf);
-            let mut writer = ::zip::ZipWriter::new(cursor);
-            for (name, data) in entries {
-                let opts = ::zip::write::SimpleFileOptions::default()
-                    .compression_method(::zip::CompressionMethod::Stored)
-                    .large_file(true);
-                writer.start_file(*name, opts).unwrap();
-                writer.write_all(data).unwrap();
-            }
-            writer.finish().unwrap();
+        let mut zip = ZipBuilder::zip64();
+        for &(name, data) in entries {
+            zip.add(name, Method::Stored, data).unwrap();
         }
-        buf
+        zip.finish().unwrap()
     }
 
     /// Asserts the vendored reader produces the same `name → (data_start,
@@ -1687,37 +1667,17 @@ mod tests {
 
     #[test]
     fn single_stored_entry_matches_zip() {
-        let archive = build_zip(&[(
-            "data.pkl",
-            ::zip::CompressionMethod::Stored,
-            b"hello pickle",
-        )]);
+        let archive = build_zip(&[("data.pkl", Method::Stored, b"hello pickle")]);
         assert_matches_zip_crate(&archive);
     }
 
     #[test]
     fn multi_entry_pth_layout_matches_zip() {
         let archive = build_zip(&[
-            (
-                "archive/data.pkl",
-                ::zip::CompressionMethod::Stored,
-                b"PKL-STREAM",
-            ),
-            (
-                "archive/byteorder",
-                ::zip::CompressionMethod::Stored,
-                b"little",
-            ),
-            (
-                "archive/data/0",
-                ::zip::CompressionMethod::Stored,
-                &[1u8; 64],
-            ),
-            (
-                "archive/data/1",
-                ::zip::CompressionMethod::Stored,
-                &[2u8; 128],
-            ),
+            ("archive/data.pkl", Method::Stored, b"PKL-STREAM"),
+            ("archive/byteorder", Method::Stored, b"little"),
+            ("archive/data/0", Method::Stored, &[1u8; 64]),
+            ("archive/data/1", Method::Stored, &[2u8; 128]),
         ]);
         assert_matches_zip_crate(&archive);
     }
@@ -1727,7 +1687,7 @@ mod tests {
         // A compressible payload so DEFLATE actually shrinks it (compressed !=
         // uncompressed), exercising the size-field divergence.
         let payload = vec![0xABu8; 4096];
-        let archive = build_zip(&[("weight.npy", ::zip::CompressionMethod::Deflated, &payload)]);
+        let archive = build_zip(&[("weight.npy", Method::Deflated, &payload)]);
         assert_matches_zip_crate(&archive);
 
         let mut src = SliceSource::new(&archive);
@@ -1780,7 +1740,7 @@ mod tests {
     fn truncated_central_directory_is_rejected() {
         // Build a valid archive, then lop off the last byte so the EOCD's
         // declared CD offset/size no longer fits — must error, never panic.
-        let mut archive = build_zip(&[("data.pkl", ::zip::CompressionMethod::Stored, b"abc")]);
+        let mut archive = build_zip(&[("data.pkl", Method::Stored, b"abc")]);
         archive.truncate(archive.len() - 1);
         let mut src = SliceSource::new(&archive);
         let _ = read_central_directory(&mut src, &ParseLimits::unbounded()); // Ok or Err, never a panic
@@ -1803,7 +1763,7 @@ mod tests {
 
         for _ in 0..256 {
             let n_entries = next(8) + 1;
-            let mut spec: Vec<(String, ::zip::CompressionMethod, Vec<u8>)> = Vec::new();
+            let mut spec: Vec<(String, Method, Vec<u8>)> = Vec::new();
             for i in 0..n_entries {
                 let prefix = if next(2) == 0 { "archive/" } else { "" };
                 let name = format!("{prefix}entry_{i}");
@@ -1817,13 +1777,13 @@ mod tests {
                         .collect()
                 };
                 let method = if next(2) == 0 {
-                    ::zip::CompressionMethod::Stored
+                    Method::Stored
                 } else {
-                    ::zip::CompressionMethod::Deflated
+                    Method::Deflated
                 };
                 spec.push((name, method, data));
             }
-            let refs: Vec<(&str, ::zip::CompressionMethod, &[u8])> = spec
+            let refs: Vec<(&str, Method, &[u8])> = spec
                 .iter()
                 .map(|(n, m, d)| (n.as_str(), *m, d.as_slice()))
                 .collect();
@@ -1837,9 +1797,9 @@ mod tests {
         // A caller's `max_item_count` bounds the declared entry count fail-fast,
         // before the entry vector is built (tighter than the permanent cap).
         let archive = build_zip(&[
-            ("a.npy", ::zip::CompressionMethod::Stored, b"x"),
-            ("b.npy", ::zip::CompressionMethod::Stored, b"y"),
-            ("c.npy", ::zip::CompressionMethod::Stored, b"z"),
+            ("a.npy", Method::Stored, b"x"),
+            ("b.npy", Method::Stored, b"y"),
+            ("c.npy", Method::Stored, b"z"),
         ]);
         let mut src = SliceSource::new(&archive);
         let limits = ParseLimits::default().with_max_item_count(2);
@@ -1859,16 +1819,8 @@ mod tests {
         // so a tiny `max_single_alloc` that rejects the streaming path must NOT
         // reject the borrow path — it allocates nothing for the directory.
         let archive = build_zip(&[
-            (
-                "archive/data.pkl",
-                ::zip::CompressionMethod::Stored,
-                b"data",
-            ),
-            (
-                "archive/data/0",
-                ::zip::CompressionMethod::Stored,
-                &[0u8; 32],
-            ),
+            ("archive/data.pkl", Method::Stored, b"data"),
+            ("archive/data/0", Method::Stored, &[0u8; 32]),
         ]);
         let mut src = SliceSource::new(&archive);
         let limits = ParseLimits::default().with_max_single_alloc(8);
@@ -1883,16 +1835,8 @@ mod tests {
         // `max_single_alloc`; a tiny cap rejects it before allocating. (The
         // mmap path borrows the directory zero-copy, so it is not charged.)
         let archive = build_zip(&[
-            (
-                "archive/data.pkl",
-                ::zip::CompressionMethod::Stored,
-                b"data",
-            ),
-            (
-                "archive/data/0",
-                ::zip::CompressionMethod::Stored,
-                &[0u8; 32],
-            ),
+            ("archive/data.pkl", Method::Stored, b"data"),
+            ("archive/data/0", Method::Stored, &[0u8; 32]),
         ]);
         let mut src = ReaderSource::new(std::io::Cursor::new(&archive)).unwrap();
         let limits = ParseLimits::default().with_max_single_alloc(8);

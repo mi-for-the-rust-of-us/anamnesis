@@ -135,8 +135,8 @@ comment length runs exactly to the end of the file.
 |---|---|---|---|
 | 0 | this plan | `e4d182d` | done; draft PR #18 |
 | 1 | the writer | `d1c37a8` | done: `tests/common/zip_writer.rs`, 8 round trips over both substrates; the `zip` bridge agrees with every archive it writes; 842 tests with all features, 202 default; clippy clean under all, default, none, `npz`-only and `pth`-only; rustdoc sweep clean |
-| 2 | the corpus | (this commit) | done: 10 generated archives (1.20 MiB with `sweep.bin` and the manifest), 4 real fixtures, the 256-archive sweep (1,143 entries); the reader agreed with all of it unchanged, and so did the `zip` bridge; `generate_zip.py --check` needs only the standard library; `verify-claims.ps1` prints 13 PASS lines; 845 tests with all features, 202 default; clippy clean under all five feature sets; rustdoc sweep clean |
-| 3 | port the in-crate fixtures | | |
+| 2 | the corpus | `e46b0e1` | done: 10 generated archives (1.20 MiB with `sweep.bin` and the manifest), 4 real fixtures, the 256-archive sweep (1,143 entries); the reader agreed with all of it unchanged, and so did the `zip` bridge; `generate_zip.py --check` needs only the standard library; `verify-claims.ps1` prints 13 PASS lines; 845 tests with all features, 202 default; clippy clean under all five feature sets; rustdoc sweep clean |
+| 3 | port the in-crate fixtures | (this commit) | done: 36 sites in `npz.rs` (18), `pth.rs` (15), `zip.rs` (`build_zip`, `build_zip64`) and `convert.rs` (1); the writer gained `archive(entries)`, its one-call form; the `npz.rs` duplicate-name test writes the duplicate directly instead of patching bytes; `pth.rs`'s byte-offset test (no local extra) holds unchanged; no `zip::` writer left in `src/` (the `zip` reader bridge stays until step 5); 845 tests with all features, 202 default, as before; clippy clean under all five feature sets; rustdoc sweep clean |
 | 4 | port the out-of-crate fixtures | | |
 | 5 | drop `zip` | | |
 | 6 | consistency pass | | |

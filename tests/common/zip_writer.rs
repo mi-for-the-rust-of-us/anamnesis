@@ -314,6 +314,20 @@ impl ZipBuilder {
     }
 }
 
+/// An archive holding `entries` in order, each `(name, method, data)`, with no
+/// extra field: the one-call form of [`ZipBuilder`] most fixtures need.
+///
+/// # Errors
+///
+/// Returns any error [`ZipBuilder::add`] or [`ZipBuilder::finish`] returns.
+pub fn archive(entries: &[(&str, Method, &[u8])]) -> io::Result<Vec<u8>> {
+    let mut zip = ZipBuilder::new();
+    for &(name, method, data) in entries {
+        zip.add(name, method, data)?;
+    }
+    zip.finish()
+}
+
 /// Appends `value` little-endian.
 fn put_u16(buf: &mut Vec<u8>, value: u16) {
     buf.extend_from_slice(&value.to_le_bytes());
