@@ -27,6 +27,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`verify-claims` runs a 13th suite**, `lib/zip_corpus`: the corpus check
   above, run from the library crate because the reader is crate-private.
 
+### Changed
+
+- **Every test and bench `ZIP` fixture is built by a test-only writer**,
+  `tests/common/zip_writer.rs` (`std` and `flate2` only), which the in-crate
+  tests, `tests/common` and the benches share as one source file. It is a
+  fixture builder, not an oracle: the corpus above is. The `parsing` bench's
+  `.npz` comes out at the same size as before (8,418,070 bytes), so that bench
+  measures the same input.
+- **`peak_heap_zip_metadata` asserts an absolute bound**: the vendored reader's
+  resident index must stay within 64 B/entry on a 50,001-entry archive
+  (measured: 41, unchanged since v0.6.7). It replaces the comparison with the
+  `zip` crate (337 B/entry), which the test can no longer make.
+
+### Removed
+
+- **The `zip` dev-dependency** (2.4.2), with the five crates only it pulled
+  in (`arbitrary`, `derive_arbitrary`, `displaydoc`, `indexmap`, `hashbrown`
+  0.17). Its two roles have passed to the test writer and the reference corpus,
+  and its `differential_random_archives` sweep to `zip_corpus_sweep`, which
+  checks the same 256-archive spec on archives written by `zipfile`.
+  `deny.toml`'s advisory ignore list is empty again: the six RustSec advisories
+  against `zip` accepted since 2026-10-19 (RUSTSEC-2026-0367, 0368, 0369, 0429,
+  0545, 0548) no longer apply. Nothing changes for users: `zip` never shipped
+  in the published crate.
+
 ## [0.7.11] - 2026-11-07
 
 ### Added

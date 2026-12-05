@@ -146,9 +146,8 @@ indicatif = { version = "0.18", optional = true }
 memmap2 = "0.9"
 # Pure-Rust DEFLATE inflate backend (`miniz_oxide`) for `.npz` DEFLATE entries.
 # Since Phase 6.12 the `.pth` / `.npz` container parsing is owned by the
-# vendored `src/parse/zip.rs` reader (the `zip` crate is dev-only now — see
-# `[dev-dependencies]`); `flate2` remains the runtime codec the vendored reader
-# delegates inflate to. Enabled by the `npz` / `pth` features.
+# vendored `src/parse/zip.rs` reader, and `flate2` is the codec it delegates
+# inflate to. Enabled by the `npz` / `pth` features.
 flate2 = { version = "1", default-features = false, features = ["rust_backend"], optional = true }
 safetensors = "0.8"
 serde = { version = "1", features = ["derive"] }
@@ -226,26 +225,16 @@ criterion = { package = "codspeed-criterion-compat", version = "5" }
 # decomposition (BnB-DQ). See `tests/peak_heap_README.md` for the
 # rationale + calibration tables.
 dhat = "0.3"
-# Phase 6.12: `zip` is dev-only now — the runtime container parsing is owned by
-# the vendored `src/parse/zip.rs` reader. The crate is retained here for the
-# `ZipWriter` test fixtures and as the differential oracle the vendored reader
-# is checked against (`fuzz_zip` + the in-crate `differential_*` tests). Same
-# inflate-only feature set the runtime dep carried (no `zopfli` compressor).
-#
-# HELD AT v2 DELIBERATELY. `cargo update` reports v8 available and will keep
-# reporting it; this is not an oversight. Rebasing the oracle across six majors
-# means porting the `ZipWriter` fixtures, the `differential_*` tests and the
-# `fuzz_zip` harness, which is its own piece of work with its own risk of
-# silently weakening the very cross-check it exists to provide. It is also
-# dev-only, so the version here ships to nobody: no downstream user resolves it
-# and no published artefact contains it. Bump it as a dedicated change with the
-# differential suite re-run, never as part of a routine refresh.
-zip = { version = "2", default-features = false, features = ["deflate-flate2", "flate2"] }
-# The runtime `flate2` dependency above is `optional` (off unless `npz`/`pth`)
-# and pins `default-features = false`, which suppresses flate2's backend. When a
-# default-feature `--all-targets` test build pulls `flate2` via the `zip`
-# dev-dependency, that suppression would leave it backend-less, so re-assert the
-# pure-Rust `rust_backend` (miniz_oxide) here for the test/bench build.
+# The test-only `ZIP` writer (`tests/common/zip_writer.rs`, Phase 7.12)
+# compresses its `DEFLATE` entries and computes their CRC-32 with `flate2`, and
+# the in-crate `ZIP` tests inflate with it. The writer is compiled into every
+# test and bench crate, default-feature builds included, where the optional
+# runtime `flate2` above is off: hence a dev-dependency of its own. It pins the
+# same pure-Rust `rust_backend` (`miniz_oxide`) as the runtime entry, whose
+# `default-features = false` would otherwise leave a unified build without one.
+# Phase 7.12 also removed the `zip` crate that used to sit here, the fixture
+# writer and differential oracle before the writer and the reference corpus
+# under `tests/fixtures/zip_reference/` replaced it.
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
 # Phase 6.5: dequantisation throughput benchmarks (decode side).

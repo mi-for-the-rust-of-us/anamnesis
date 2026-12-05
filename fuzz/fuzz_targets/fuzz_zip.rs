@@ -8,11 +8,13 @@
 //! entry point that routes container parsing through it: `parse_pth` (mmap /
 //! `SliceSource` substrate), `parse_npz` (reader substrate, STORED + DEFLATE),
 //! and `inspect_pth_from_reader` (reader substrate). The index-level
-//! *differential* check against the `zip` crate lives in the in-crate unit
-//! tests (`differential_random_archives` + the hand-built fixtures), which can
-//! reach the private reader; here the contract is the robustness floor shared
-//! by every parser: arbitrary bytes must yield `Ok` or a clean `Err` — never a
-//! panic, OOM, or stack overflow.
+//! *correctness* check lives in the in-crate unit tests, which can reach the
+//! private reader: the `zip_corpus_*` tests compare it field by field with a
+//! reference corpus written by Python's `zipfile`, `numpy.savez` and
+//! `torch.save` (`tests/fixtures/zip_reference/`, Phase 7.12, which replaced
+//! the differential check against the `zip` crate). Here the contract is the
+//! robustness floor shared by every parser: arbitrary bytes must yield `Ok` or
+//! a clean `Err` — never a panic, OOM, or stack overflow.
 
 use std::io::{Cursor, Write};
 

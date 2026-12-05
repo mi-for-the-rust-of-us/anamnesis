@@ -5,18 +5,22 @@
 //! `.pth` and `.npz` are `ZIP` archives. anamnesis needs exactly one thing
 //! from the container: a `name → (data_start, length)` index so the tensor
 //! parsers can slice (`.pth`, mmap) or stream (`.npz`, `Read + Seek`) each
-//! entry's bytes. The `zip` crate provides this, but `ZipArchive::new`
-//! eagerly materialises the **whole** central directory into a fat per-entry
-//! record (~500 B/entry, ~5.7× the file for a many-tiny-entry archive) versus
-//! the ~40 B/entry anamnesis actually needs — an amplification that is neither
-//! reachable through `zip`'s API nor bounded by `ParseLimits`. This module
-//! owns that container parsing so the metadata footprint is bounded by an owned
+//! entry's bytes. The `zip` crate, which did this until Phase 6.12, builds it
+//! with `ZipArchive::new`, which eagerly materialises the **whole** central
+//! directory into a fat per-entry record: 337 B/entry measured on a
+//! 50 001-entry archive, against the 41 B/entry this reader keeps
+//! (`tests/peak_heap_zip_metadata.rs`). That amplification is neither
+//! avoidable through `zip`'s API nor bounded by `ParseLimits`. This module
+//! owns the container parsing so the metadata footprint is bounded by an owned
 //! reader.
 //!
 //! # Scope
 //!
-//! - **Read-only.** No archive writing — the `zip` crate stays a
-//!   dev-dependency for `ZipWriter` test fixtures and as a differential oracle.
+//! - **Read-only.** No archive writing. The tests build their archives with a
+//!   test-only writer (`tests/common/zip_writer.rs`), and the reader's
+//!   reference answers come from a corpus written by Python's `zipfile`,
+//!   `numpy.savez` and `torch.save` (`tests/fixtures/zip_reference/`,
+//!   Phase 7.12).
 //! - **No codec.** Only the **container** (central directory + local-header
 //!   offsets) is parsed here. `.npz` `DEFLATE` entries keep `flate2` /
 //!   `miniz_oxide` for inflate — the upstream-fuzzed codec surface is
@@ -1032,68 +1036,6 @@ mod tests {
         super::test_writer::archive(entries).unwrap()
     }
 
-    /// Builds a STORED ZIP archive with a `ZIP64` extra field on every entry.
-    fn build_zip64(entries: &[(&str, &[u8])]) -> Vec<u8> {
-        let mut zip = ZipBuilder::zip64();
-        for &(name, data) in entries {
-            zip.add(name, Method::Stored, data).unwrap();
-        }
-        zip.finish().unwrap()
-    }
-
-    /// Asserts the vendored reader produces the same `name → (data_start,
-    /// compressed_size, uncompressed_size)` index as the `zip` crate for every
-    /// STORED entry (the differential oracle).
-    fn assert_matches_zip_crate(archive: &[u8]) {
-        let mut src = SliceSource::new(archive);
-        let entries = read_central_directory(&mut src, &ParseLimits::unbounded())
-            .expect("vendored reader failed");
-
-        let cursor = std::io::Cursor::new(archive);
-        let mut zip = ::zip::ZipArchive::new(cursor).expect("zip crate failed");
-
-        assert_eq!(
-            entries.len(),
-            zip.len(),
-            "entry count mismatch: vendored {} vs zip {}",
-            entries.len(),
-            zip.len()
-        );
-
-        for entry in &entries {
-            let mut zfile = zip.by_name(&entry.name).expect("zip crate by_name failed");
-            assert_eq!(
-                entry.uncompressed_size,
-                zfile.size(),
-                "uncompressed size mismatch for `{}`",
-                entry.name
-            );
-            assert_eq!(
-                entry.compressed_size,
-                zfile.compressed_size(),
-                "compressed size mismatch for `{}`",
-                entry.name
-            );
-            // data_start parity is the headline correctness check (the
-            // local-vs-central extra-length gotcha).
-            let our_start = data_start(&mut src, entry).expect("vendored data_start failed");
-            assert_eq!(
-                our_start,
-                zfile.data_start(),
-                "data_start mismatch for `{}`",
-                entry.name
-            );
-            // The STORED bytes the offsets point at must round-trip.
-            if entry.method.is_stored() {
-                let start = our_start as usize;
-                let end = start + entry.compressed_size as usize;
-                let mut expected = Vec::new();
-                zfile.read_to_end(&mut expected).unwrap();
-                assert_eq!(&archive[start..end], &expected[..], "data mismatch");
-            }
-        }
-    }
-
     /// Reads `archive`'s index over both substrates (`SliceSource`, the mmap
     /// path, and `ReaderSource`, the streaming path), asserts they agree entry
     /// for entry, data offsets included, and returns it.
@@ -1246,8 +1188,7 @@ mod tests {
             );
         }
         let payloads: Vec<&[u8]> = entries.iter().map(|e| e.2).collect();
-        let archive = assert_writer_round_trip(zip, &payloads);
-        assert_matches_zip_crate(&archive);
+        assert_writer_round_trip(zip, &payloads);
     }
 
     #[test]
@@ -1268,8 +1209,7 @@ mod tests {
         let first = zip.layout()[0].clone();
         assert!(first.compressed_size < first.uncompressed_size);
         let payloads: Vec<&[u8]> = entries.iter().map(|e| e.2).collect();
-        let archive = assert_writer_round_trip(zip, &payloads);
-        assert_matches_zip_crate(&archive);
+        assert_writer_round_trip(zip, &payloads);
     }
 
     #[test]
@@ -1281,8 +1221,7 @@ mod tests {
         ];
         let zip = builder_with(ZipBuilder::new(), &entries);
         let payloads: Vec<&[u8]> = entries.iter().map(|e| e.2).collect();
-        let archive = assert_writer_round_trip(zip, &payloads);
-        assert_matches_zip_crate(&archive);
+        assert_writer_round_trip(zip, &payloads);
     }
 
     #[test]
@@ -1302,8 +1241,7 @@ mod tests {
             );
         }
         let payloads: Vec<&[u8]> = entries.iter().map(|e| e.2).collect();
-        let archive = assert_writer_round_trip(zip, &payloads);
-        assert_matches_zip_crate(&archive);
+        assert_writer_round_trip(zip, &payloads);
     }
 
     #[test]
@@ -1311,7 +1249,6 @@ mod tests {
         let archive = assert_writer_round_trip(ZipBuilder::new(), &[]);
         // Nothing but the 22-byte end-of-central-directory record.
         assert_eq!(archive.len(), 22);
-        assert_matches_zip_crate(&archive);
     }
 
     #[test]
@@ -1322,16 +1259,14 @@ mod tests {
         ];
         let zip = builder_with(ZipBuilder::new(), &entries);
         let payloads: Vec<&[u8]> = entries.iter().map(|e| e.2).collect();
-        let archive = assert_writer_round_trip(zip, &payloads);
-        assert_matches_zip_crate(&archive);
+        assert_writer_round_trip(zip, &payloads);
     }
 
     #[test]
     fn writer_keeps_duplicate_names() {
         // The `zip` crate refused a second entry of the same name, so fixtures
-        // that need one used to patch bytes. The format allows it, and so does
-        // this writer. No `zip`-crate bridge here: its by-name lookup cannot
-        // tell the two entries apart.
+        // that needed one used to patch bytes. The format allows it, and so
+        // does this writer.
         let entries: [(&str, Method, &[u8]); 2] = [
             ("a.npy", Method::Stored, b"first"),
             ("a.npy", Method::Stored, b"second"),
@@ -1559,7 +1494,6 @@ mod tests {
                 .unwrap_or_else(|e| panic!("read {}: {e}", archive.path));
             let label = format!("{} ({})", archive.path, archive.writer);
             assert_matches_manifest(&bytes, &archive.entries, &label);
-            assert_matches_zip_crate(&bytes);
         }
     }
 
@@ -1596,7 +1530,6 @@ mod tests {
                     "{label}: payload of `{name}` vs spec"
                 );
             }
-            assert_matches_zip_crate(archive);
         }
     }
 
@@ -1665,30 +1598,43 @@ mod tests {
         );
     }
 
-    #[test]
-    fn single_stored_entry_matches_zip() {
-        let archive = build_zip(&[("data.pkl", Method::Stored, b"hello pickle")]);
-        assert_matches_zip_crate(&archive);
+    /// Writes `entries` into `zip` and asserts the reader sees them as written
+    /// (see [`assert_writer_round_trip`]). Returns the archive.
+    fn round_trip(zip: ZipBuilder, entries: &[(&str, Method, &[u8])]) -> Vec<u8> {
+        let payloads: Vec<&[u8]> = entries.iter().map(|e| e.2).collect();
+        assert_writer_round_trip(builder_with(zip, entries), &payloads)
     }
 
     #[test]
-    fn multi_entry_pth_layout_matches_zip() {
-        let archive = build_zip(&[
-            ("archive/data.pkl", Method::Stored, b"PKL-STREAM"),
-            ("archive/byteorder", Method::Stored, b"little"),
-            ("archive/data/0", Method::Stored, &[1u8; 64]),
-            ("archive/data/1", Method::Stored, &[2u8; 128]),
-        ]);
-        assert_matches_zip_crate(&archive);
+    fn single_stored_entry_round_trips() {
+        round_trip(
+            ZipBuilder::new(),
+            &[("data.pkl", Method::Stored, b"hello pickle")],
+        );
     }
 
     #[test]
-    fn deflate_entry_metadata_matches_zip() {
+    fn multi_entry_pth_layout_round_trips() {
+        round_trip(
+            ZipBuilder::new(),
+            &[
+                ("archive/data.pkl", Method::Stored, b"PKL-STREAM"),
+                ("archive/byteorder", Method::Stored, b"little"),
+                ("archive/data/0", Method::Stored, &[1u8; 64]),
+                ("archive/data/1", Method::Stored, &[2u8; 128]),
+            ],
+        );
+    }
+
+    #[test]
+    fn deflate_entry_metadata_round_trips() {
         // A compressible payload so DEFLATE actually shrinks it (compressed !=
         // uncompressed), exercising the size-field divergence.
         let payload = vec![0xABu8; 4096];
-        let archive = build_zip(&[("weight.npy", Method::Deflated, &payload)]);
-        assert_matches_zip_crate(&archive);
+        let archive = round_trip(
+            ZipBuilder::new(),
+            &[("weight.npy", Method::Deflated, &payload)],
+        );
 
         let mut src = SliceSource::new(&archive);
         let entries = read_central_directory(&mut src, &ParseLimits::unbounded()).unwrap();
@@ -1698,12 +1644,14 @@ mod tests {
     }
 
     #[test]
-    fn zip64_entry_matches_zip() {
-        let archive = build_zip64(&[
-            ("archive/data.pkl", b"zip64 stream"),
-            ("archive/data/0", &[7u8; 256]),
-        ]);
-        assert_matches_zip_crate(&archive);
+    fn zip64_entry_round_trips() {
+        round_trip(
+            ZipBuilder::zip64(),
+            &[
+                ("archive/data.pkl", Method::Stored, b"zip64 stream"),
+                ("archive/data/0", Method::Stored, &[7u8; 256]),
+            ],
+        );
     }
 
     #[test]
@@ -1712,7 +1660,6 @@ mod tests {
         let mut src = SliceSource::new(&archive);
         let entries = read_central_directory(&mut src, &ParseLimits::unbounded()).unwrap();
         assert!(entries.is_empty());
-        assert_matches_zip_crate(&archive);
     }
 
     #[test]
@@ -1744,52 +1691,6 @@ mod tests {
         archive.truncate(archive.len() - 1);
         let mut src = SliceSource::new(&archive);
         let _ = read_central_directory(&mut src, &ParseLimits::unbounded()); // Ok or Err, never a panic
-    }
-
-    #[test]
-    fn differential_random_archives() {
-        // A deterministic LCG drives a broad differential sweep: many archives
-        // of varying entry count / name / size / method, each parsed by both
-        // the vendored reader and the `zip` crate and asserted index-identical.
-        // This is the `cargo test`-resident counterpart to `fuzz_zip` (which
-        // can only reach the crate-private reader from inside the crate).
-        let mut state: u64 = 0x9E37_79B9_7F4A_7C15;
-        let mut next = |bound: u64| -> u64 {
-            state = state
-                .wrapping_mul(6_364_136_223_846_793_005)
-                .wrapping_add(1_442_695_040_888_963_407);
-            (state >> 33) % bound.max(1)
-        };
-
-        for _ in 0..256 {
-            let n_entries = next(8) + 1;
-            let mut spec: Vec<(String, Method, Vec<u8>)> = Vec::new();
-            for i in 0..n_entries {
-                let prefix = if next(2) == 0 { "archive/" } else { "" };
-                let name = format!("{prefix}entry_{i}");
-                let len = usize::try_from(next(2048)).unwrap();
-                // Half-compressible (runs) vs incompressible (varied) payloads.
-                let data: Vec<u8> = if next(2) == 0 {
-                    vec![0xAB; len]
-                } else {
-                    (0..len)
-                        .map(|k| u8::try_from((k as u64 + next(251)) % 256).unwrap())
-                        .collect()
-                };
-                let method = if next(2) == 0 {
-                    Method::Stored
-                } else {
-                    Method::Deflated
-                };
-                spec.push((name, method, data));
-            }
-            let refs: Vec<(&str, Method, &[u8])> = spec
-                .iter()
-                .map(|(n, m, d)| (n.as_str(), *m, d.as_slice()))
-                .collect();
-            let archive = build_zip(&refs);
-            assert_matches_zip_crate(&archive);
-        }
     }
 
     #[test]

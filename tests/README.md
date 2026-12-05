@@ -53,7 +53,7 @@ See [`peak_heap_README.md`](peak_heap_README.md) for the claims, thresholds and 
 | `peak_heap_awq.rs` | `awq` | Same claim for AWQ |
 | `peak_heap_bnb_dq.rs` | `bnb` | BnB double-quant dequant allocates no intermediate byte buffer |
 | `peak_heap_gguf.rs` | `gguf` | GGUF dequant peak equals the output size, per output dtype |
-| `peak_heap_zip_metadata.rs` | `pth` | Vendored ZIP central-directory reader vs the `zip` crate: resident metadata heap |
+| `peak_heap_zip_metadata.rs` | `pth` | Vendored ZIP central-directory reader: resident metadata heap within 64 B/entry (measured 41) |
 
 ### Benchmarks (*ad hoc*)
 
