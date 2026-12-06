@@ -6,50 +6,55 @@ rust-version = "1.88"
 description = "Parse any tensor format, recover any precision — framework-agnostic FP8/GPTQ/AWQ/BnB dequantization, NPZ parsing, and PyTorch .pth conversion for Rust"
 license = "MIT OR Apache-2.0"
 repository = "https://github.com/mi-for-the-rust-of-us/anamnesis"
-homepage = "https://github.com/mi-for-the-rust-of-us/anamnesis"
 documentation = "https://docs.rs/anamnesis"
 keywords = ["safetensors", "dequantization", "pytorch", "gptq", "machine-learning"]
 categories = ["science", "parser-implementations"]
 default-run = "anamnesis"
-# Kept out of the published crate. Neither path is reachable from a consumer's
-# build, and together they were 71 % of what the registry served.
+# What the published crate contains: an allowlist, so a file ships only when it
+# is named here. Everything else stays in the repository: `tests/`, `fuzz/`,
+# `docs/`, `ROADMAP.md`, `.github/`, `scripts/`, `__reports__/`, and the
+# contributor files (`CLAUDE.md`, `CONVENTIONS.md`, `deny.toml`). Cargo adds
+# `Cargo.toml`, `Cargo.lock` and `.cargo_vcs_info.json` itself; they are listed
+# anyway so this line reads as the whole contents.
 #
-# `/fuzz` is the cargo-fuzz harness: dev-only (nightly + libFuzzer), and it must
-# never affect the build for ordinary users.
+# `src/` is the library and its binaries. `benches/` ships only because the
+# `[[bench]]` targets below are declared explicitly and would dangle without
+# their sources; a dependent never builds them. README, CHANGELOG, the two
+# licences and SECURITY are what a reader of the registry copy expects to find.
 #
-# `/tests` is the cross-validation corpus. `tests/fixtures` alone is 6.33 MiB of
-# binary goldens, which took the published `.crate` to 4.8 MiB gzipped against
-# the registry's 10 MiB cap. Measured with `cargo package`, excluding it leaves
-# a 2.2 MiB payload that is almost entirely text and gzips to **628 687 bytes
-# (0.60 MiB)** at v0.7.3, an 8.0x reduction. The crate has grown with its docs
-# since (803 KiB at the v0.7.8 close-out); "under 1 MiB" is the figure the
-# README and the Release notes quote. The cap was also starting to constrain how wide
-# those goldens could be, which is backwards: the test corpus should be sized by
-# the correctness claim it has to support, and the artefact by what consumers
-# actually need.
+# History. Until v0.7.12 this was an `exclude` list (`/fuzz`, `/tests`,
+# `/__reports__`, `/docs/archive`, `/docs/investigations`), which ships every
+# file nobody remembered to list. Excluding `tests/` at v0.7.3 took the crate
+# from 4.8 MiB to 629 KiB; it then grew back to 920 KiB by v0.7.12, a third of
+# it repository material: ROADMAP alone was 124 KiB compressed, and internal
+# docs (plans, issue drafts, perf records) and tooling another 150 KiB, none of
+# it read by a consumer. The README's user docs are on GitHub, where its
+# relative links resolve (crates.io rewrites them to the repository).
 #
-# The tests are NOT gone. Every tag gets a GitHub Release, and GitHub's
-# per-tag source tarball carries `tests/` verbatim:
+# The tests are NOT gone. Every tag gets a GitHub Release, and GitHub's per-tag
+# source tarball carries the whole repository, `tests/` included:
 #
 #   https://github.com/mi-for-the-rust-of-us/anamnesis/archive/refs/tags/vX.Y.Z.tar.gz
 #
 # `scripts/verify-claims.{ps1,sh}` runs the cross-validation suites from there.
-# See the "Verifying the correctness claims" section in README.md.
+# Leaving `tests/` out does not weaken the release gate: `cargo package` never
+# compiled test code, and `.github/workflows/publish.yml` runs
+# `cargo test --all-features` before `cargo publish`.
 #
-# Excluding `/tests` does not weaken the release gate: `cargo package`'s
-# verification build never compiled test code anyway, and
-# `.github/workflows/publish.yml` runs `cargo test --all-features` before it
-# runs `cargo publish`. `/benches` deliberately stays, because the `[[bench]]`
-# targets below are declared explicitly and would dangle without their sources.
-# `/__reports__` holds contributed measurement studies (charts + raw data).
-# Useful in the repository, dead weight in the published crate: the issue #11
-# Apple-Silicon study alone is 252 KiB against a ~0.8 MiB crate.
-# `/docs/archive` holds planning documents for work that has shipped: kept for
-# the record in the repository, not needed by anyone building the crate.
-# `/docs/investigations` is gitignored and holds ~435 MB of format-spelunking
-# binaries; `cargo package` is git-aware and would skip it anyway, but listing
-# it keeps a non-git packaging run from ever picking it up.
-exclude = ["/fuzz", "/tests", "/__reports__", "/docs/archive", "/docs/investigations"]
+# Guarded in CI by the `packaged` job in `.github/workflows/ci.yml`: it builds
+# every target from the unpacked crate, and fails if the `.crate` passes 1 MiB,
+# the figure the README and the Release notes quote.
+include = [
+    "/src/**",
+    "/benches/**",
+    "/Cargo.toml",
+    "/Cargo.lock",
+    "/README.md",
+    "/CHANGELOG.md",
+    "/LICENSE-MIT",
+    "/LICENSE-APACHE",
+    "/SECURITY.md",
+]
 
 # `[package.metadata.docs.rs]` accepts only docs.rs-specific build keys
 # (features, targets, all-features, no-default-features). Other Cargo
@@ -146,9 +151,8 @@ indicatif = { version = "0.18", optional = true }
 memmap2 = "0.9"
 # Pure-Rust DEFLATE inflate backend (`miniz_oxide`) for `.npz` DEFLATE entries.
 # Since Phase 6.12 the `.pth` / `.npz` container parsing is owned by the
-# vendored `src/parse/zip.rs` reader (the `zip` crate is dev-only now — see
-# `[dev-dependencies]`); `flate2` remains the runtime codec the vendored reader
-# delegates inflate to. Enabled by the `npz` / `pth` features.
+# vendored `src/parse/zip.rs` reader, and `flate2` is the codec it delegates
+# inflate to. Enabled by the `npz` / `pth` features.
 flate2 = { version = "1", default-features = false, features = ["rust_backend"], optional = true }
 safetensors = "0.8"
 serde = { version = "1", features = ["derive"] }
@@ -226,26 +230,17 @@ criterion = { package = "codspeed-criterion-compat", version = "5" }
 # decomposition (BnB-DQ). See `tests/peak_heap_README.md` for the
 # rationale + calibration tables.
 dhat = "0.3"
-# Phase 6.12: `zip` is dev-only now — the runtime container parsing is owned by
-# the vendored `src/parse/zip.rs` reader. The crate is retained here for the
-# `ZipWriter` test fixtures and as the differential oracle the vendored reader
-# is checked against (`fuzz_zip` + the in-crate `differential_*` tests). Same
-# inflate-only feature set the runtime dep carried (no `zopfli` compressor).
+# The test-only `ZIP` writer (`src/parse/zip/test_writer.rs`, Phase 7.12)
+# compresses its `DEFLATE` entries and computes their CRC-32 with `flate2`, and
+# the in-crate `ZIP` tests inflate with it. The writer is compiled into every
+# test and bench crate, default-feature builds included, where the optional
+# runtime `flate2` above is off: hence a dev-dependency of its own. It pins the
+# same pure-Rust `rust_backend` (`miniz_oxide`) as the runtime entry, whose
+# `default-features = false` would otherwise leave a unified build without one.
 #
-# HELD AT v2 DELIBERATELY. `cargo update` reports v8 available and will keep
-# reporting it; this is not an oversight. Rebasing the oracle across six majors
-# means porting the `ZipWriter` fixtures, the `differential_*` tests and the
-# `fuzz_zip` harness, which is its own piece of work with its own risk of
-# silently weakening the very cross-check it exists to provide. It is also
-# dev-only, so the version here ships to nobody: no downstream user resolves it
-# and no published artefact contains it. Bump it as a dedicated change with the
-# differential suite re-run, never as part of a routine refresh.
-zip = { version = "2", default-features = false, features = ["deflate-flate2", "flate2"] }
-# The runtime `flate2` dependency above is `optional` (off unless `npz`/`pth`)
-# and pins `default-features = false`, which suppresses flate2's backend. When a
-# default-feature `--all-targets` test build pulls `flate2` via the `zip`
-# dev-dependency, that suppression would leave it backend-less, so re-assert the
-# pure-Rust `rust_backend` (miniz_oxide) here for the test/bench build.
+# The `zip` crate used to sit here, as fixture writer and differential oracle.
+# Phase 7.12 removed it: the writer above replaced the first role, and the
+# reference corpus under `tests/fixtures/zip_reference/` the second.
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
 # Phase 6.5: dequantisation throughput benchmarks (decode side).

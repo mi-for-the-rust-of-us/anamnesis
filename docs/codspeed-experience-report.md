@@ -12,6 +12,14 @@ staged inside a commented-out trigger, because the August allowance was already
 spent. The job therefore did not run at all from 2026-08-23 until the v0.7.8
 close-out re-enabled it with the filter live. The report below is unchanged.*
 
+*Status, 2026-12-06: item 1 below no longer holds as written. On 2026-11-28
+CodSpeed moved the organisation to its Hobby plan ($50 of usage credits a
+month, 3 months of performance history) and announced a Gen 2 macro runner
+that is x86-64 (AMD Ryzen 9 9950X), so walltime on the architecture this crate
+ships from now exists. Whether to run the suite there as well as on `aarch64`
+is an open question with CodSpeed; `.github/workflows/codspeed.yml` stays
+`aarch64`-only until it is answered. The report below is otherwise unchanged.*
+
 ## What we used it for
 
 Continuous performance tracking on a quantised-tensor library whose whole value

@@ -35,7 +35,7 @@ must walk a ZIP central directory to tell `.npz` from `.pth`, and a
 | `fuzz_gguf_front_matter` | `parse_gguf_front_matter_from_reader` | the **full-detail** GGUF front-matter path (v0.7.1) — same core as `fuzz_gguf`, but the parsed tensor names and metadata values are handed to the caller instead of reduced to counts, so every string/array survives the call |
 | `fuzz_pth` | `inspect_pth_from_reader` | **ZIP walk + the pickle VM** (opcodes, `GLOBAL` allowlist, memo/mark stacks, recursion) — the highest-value target |
 | `fuzz_pth_front_matter` | `parse_pth_front_matter_from_reader` | the **full-detail** `.pth` front-matter path (v0.7.5) — same core as `fuzz_pth`, but every parsed tensor name and shape is handed to the caller instead of reduced to counts |
-| `fuzz_zip` | `parse_pth` + `parse_npz` + `inspect_pth_from_reader` | the **vendored ZIP central-directory reader** (Phase 6.12): EOCD scan, `ZIP64` resolution, local-header data-offset, per-entry caps — over both mmap and reader substrates. Index-level differential vs the `zip` crate lives in the in-crate unit tests |
+| `fuzz_zip` | `parse_pth` + `parse_npz` + `inspect_pth_from_reader` | the **vendored ZIP central-directory reader** (Phase 6.12): EOCD scan, `ZIP64` resolution, local-header data-offset, per-entry caps — over both mmap and reader substrates. Index-level correctness lives in the in-crate `zip_corpus_*` tests, against a corpus written by `zipfile`, `numpy.savez` and `torch.save` (Phase 7.12; until then, a differential against the `zip` crate) |
 | `fuzz_npz_parse` | `parse_npz` (via temp file) | the **data-extraction path**: `read_array_data` + the `entry.size()` cross-check |
 | `fuzz_pth_parse` | `parse_pth` + `tensors()` (via temp file) | the **mmap path + tensor extraction**: `build_entry_index`, the `MAX_PKL_SIZE` mmap guard, stride/offset resolution |
 | `fuzz_npz_limits` | `parse_npz_with_limits` (via temp file) | **all four `ParseLimits` axes**: single-alloc, cumulative `Budget` (`checked_add`), item-count, decompression-ratio (`checked_mul`) |
@@ -87,7 +87,16 @@ cp tests/fixtures/npz_reference/*.npz fuzz/corpus/fuzz_npz/
 
 mkdir -p fuzz/corpus/fuzz_safetensors
 cp tests/fixtures/safetensors_reference/*.safetensors fuzz/corpus/fuzz_safetensors/
+
+mkdir -p fuzz/corpus/fuzz_zip
+cp tests/fixtures/zip_reference/*.{zip,npz,pth} fuzz/corpus/fuzz_zip/
 ```
+
+(The `zip_reference/` archives, Phase 7.12, are a few KiB each and carry the
+layouts real producers write: `ZIP64` extra fields, data descriptors,
+`torch.save`'s alignment, an archive comment. The campaigns recorded below
+seeded `fuzz_zip` without them until the Phase 7.12 one, which shows what
+they add.)
 
 (The AlgZoo `.pth` fixtures are small — ideal seeds. The torchvision
 `resnet*/vit_*` fixtures are large and slow the loop; don't seed with them.)
@@ -100,9 +109,9 @@ it into an in-tree regression fixture.
 
 `Cargo.toml`, `fuzz_targets/`, `common/`, this README, and `.gitignore` are tracked. The
 generated `corpus/`, `artifacts/`, `target/`, and `coverage/` directories are
-git-ignored. The whole `fuzz/` tree is excluded from the published crate via
-`exclude = ["/fuzz"]` in the root `Cargo.toml`, so ordinary users never build
-it and it never ships to crates.io.
+git-ignored. The whole `fuzz/` tree stays out of the published crate, which
+ships only what the root `Cargo.toml`'s `include` allowlist names, so ordinary
+users never build it and it never ships to crates.io.
 
 ## Status
 
@@ -279,3 +288,23 @@ seed per writer for `fuzz_convert_bytes`). `fuzz_convert_bytes` 0.33 M runs,
 coverage 5305 (up from 5169 above, the fold path), RSS 438 MB;
 `fuzz_gguf_limits` 0.67 M runs, coverage 894, RSS 373 MB. **No crash, no
 timeout, no new artifact.**
+
+**Phase 7.12 campaign (`fuzz_zip` seeded from `zip_reference/`, 2026-12-06)**,
+WSL2 Ubuntu, nightly + `cargo-fuzz` 0.13.1, 180 s, `-rss_limit_mb=2048`, on
+`faa4d1a`. The entry point is unchanged, so CLAUDE.md asked for no campaign;
+this one answers whether the fuzzer had ever started from the layouts real
+producers write. Seeded with only the ten `zip_reference/` archives (the
+`zipfile`, `numpy.savez` and `torch.save` ones; `sweep.bin` is a record file,
+not an archive), a fresh corpus reached **coverage 2608, features 7596** in
+541 k runs (RSS 435 MB). Replaying corpora without mutation (`-runs=0`) on the
+same binary, the existing 634-input local `fuzz_zip` corpus gives coverage
+2216 / features 6004, and that corpus plus the campaign's gives **2686 / 8201**:
+the real-producer seeds reach about 470 edges the earlier campaigns had not. A
+repeat run agreed (543 k runs, coverage 2590, features 7622). **No crash, no
+timeout, no new artifact.**
+
+`-merge=1` does not work from this checkout: libFuzzer passes
+`-artifact_prefix` to its merge subprocesses unquoted, and the repository path
+contains a space, so every attempt fails with `The required directory
+"JACOPIN/..." does not exist` and the merge reports 0 new files whatever the
+input. A symlink does not help, because `cargo fuzz` resolves the real path.

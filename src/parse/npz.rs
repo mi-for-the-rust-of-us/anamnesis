@@ -1458,9 +1458,8 @@ fn parse_npz_from_zip_reader<R: Read + Seek>(
     clippy::float_cmp
 )]
 mod tests {
-    use std::io::Write;
-
     use super::*;
+    use crate::parse::zip::test_writer::{Method, archive};
 
     // -- NpzDtype::to_dtype / to_safetensors_dtype ---------------------------
 
@@ -1673,36 +1672,21 @@ mod tests {
     // -- Duplicate array names -----------------------------------------------
 
     /// Parse kept the last copy of a repeated array name while inspect listed
-    /// both, so the two could describe different archives. The `zip` writer
-    /// refuses identical names, so the duplicate is made by renaming `b.npy`
-    /// to `a.npy` in the raw bytes (local headers and central directory);
-    /// entry names are not covered by the CRC, so the archive stays valid.
+    /// both, so the two could describe different archives. The format allows
+    /// a repeated name and the test writer writes one as given (the `zip`
+    /// crate, the writer before Phase 7.12, refused it, so the duplicate used
+    /// to be made by patching the bytes).
     #[test]
     fn duplicate_array_names_rejected_by_parse_and_inspect() {
         let npy = make_npy_v1(
             "{'descr': '<f4', 'fortran_order': False, 'shape': (1,), }",
             &[0u8; 4],
         );
-        let mut cursor = std::io::Cursor::new(Vec::new());
-        {
-            let mut zip = zip::ZipWriter::new(&mut cursor);
-            let options = zip::write::SimpleFileOptions::default()
-                .compression_method(zip::CompressionMethod::Stored);
-            for name in ["a.npy", "b.npy"] {
-                zip.start_file(name, options).unwrap();
-                zip.write_all(&npy).unwrap();
-            }
-            zip.finish().unwrap();
-        }
-        let mut bytes = cursor.into_inner();
-        let mut renamed = 0;
-        for i in 0..bytes.len().saturating_sub(4) {
-            if &bytes[i..i + 5] == b"b.npy" {
-                bytes[i] = b'a';
-                renamed += 1;
-            }
-        }
-        assert_eq!(renamed, 2, "local header and central directory");
+        let bytes = archive(&[
+            ("a.npy", Method::Stored, npy.as_slice()),
+            ("a.npy", Method::Stored, npy.as_slice()),
+        ])
+        .unwrap();
 
         let parse = parse_npz_bytes(bytes.clone()).unwrap_err().to_string();
         assert!(parse.contains("duplicate tensor name `a`"), "{parse}");
@@ -1871,17 +1855,13 @@ mod tests {
             .iter()
             .flat_map(|v| v.to_le_bytes())
             .collect();
-        {
-            let file = std::fs::File::create(tmp.path()).unwrap();
-            let mut zip = zip::ZipWriter::new(file);
-            let options = zip::write::SimpleFileOptions::default()
-                .compression_method(zip::CompressionMethod::Stored);
-            zip.start_file("arr.npy", options).unwrap();
-            let header_str = "{'descr': '<f4', 'fortran_order': True, 'shape': (2, 2), }";
-            let npy = make_npy_v1(header_str, &f_order);
-            zip.write_all(&npy).unwrap();
-            zip.finish().unwrap();
-        }
+        let header_str = "{'descr': '<f4', 'fortran_order': True, 'shape': (2, 2), }";
+        let npy = make_npy_v1(header_str, &f_order);
+        std::fs::write(
+            tmp.path(),
+            archive(&[("arr.npy", Method::Stored, &npy)]).unwrap(),
+        )
+        .unwrap();
 
         let parsed = parse_npz(tmp.path()).expect("F-order archives parse since v0.7.6");
         let arr = parsed.get("arr").expect("array arr");
@@ -1901,11 +1881,7 @@ mod tests {
     #[test]
     fn empty_npz_archive() {
         let tmp = tempfile::NamedTempFile::new().unwrap();
-        {
-            let file = std::fs::File::create(tmp.path()).unwrap();
-            let zip = zip::ZipWriter::new(file);
-            zip.finish().unwrap();
-        }
+        std::fs::write(tmp.path(), archive(&[]).unwrap()).unwrap();
         let result = parse_npz(tmp.path()).unwrap();
         assert!(result.is_empty(), "empty NPZ should return empty map");
 
@@ -1928,21 +1904,16 @@ mod tests {
     #[test]
     fn big_endian_through_parse_npz() {
         let tmp = tempfile::NamedTempFile::new().unwrap();
-        {
-            let file = std::fs::File::create(tmp.path()).unwrap();
-            let mut zip = zip::ZipWriter::new(file);
-            let options = zip::write::SimpleFileOptions::default()
-                .compression_method(zip::CompressionMethod::Stored);
-            zip.start_file("val.npy", options).unwrap();
-
-            // NPY with big-endian f32: 1.0 = [3F, 80, 00, 00] BE
-            let npy = make_npy_v1(
-                "{'descr': '>f4', 'fortran_order': False, 'shape': (1,), }",
-                &[0x3F, 0x80, 0x00, 0x00],
-            );
-            zip.write_all(&npy).unwrap();
-            zip.finish().unwrap();
-        }
+        // NPY with big-endian f32: 1.0 = [3F, 80, 00, 00] BE
+        let npy = make_npy_v1(
+            "{'descr': '>f4', 'fortran_order': False, 'shape': (1,), }",
+            &[0x3F, 0x80, 0x00, 0x00],
+        );
+        std::fs::write(
+            tmp.path(),
+            archive(&[("val.npy", Method::Stored, &npy)]).unwrap(),
+        )
+        .unwrap();
         let tensors = parse_npz(tmp.path()).unwrap();
         let t = tensors.get("val").expect("val not found");
         assert_eq!(t.dtype, NpzDtype::F32);
@@ -1960,19 +1931,15 @@ mod tests {
         // One little-endian f32 array `val`, shape (1000,) → 4000 bytes.
         let data = vec![0u8; 4000];
         let tmp = tempfile::NamedTempFile::new().unwrap();
-        {
-            let file = std::fs::File::create(tmp.path()).unwrap();
-            let mut zip = zip::ZipWriter::new(file);
-            let options = zip::write::SimpleFileOptions::default()
-                .compression_method(zip::CompressionMethod::Stored);
-            zip.start_file("val.npy", options).unwrap();
-            let npy = make_npy_v1(
-                "{'descr': '<f4', 'fortran_order': False, 'shape': (1000,), }",
-                &data,
-            );
-            zip.write_all(&npy).unwrap();
-            zip.finish().unwrap();
-        }
+        let npy = make_npy_v1(
+            "{'descr': '<f4', 'fortran_order': False, 'shape': (1000,), }",
+            &data,
+        );
+        std::fs::write(
+            tmp.path(),
+            archive(&[("val.npy", Method::Stored, &npy)]).unwrap(),
+        )
+        .unwrap();
 
         // Default (unbounded) parses, and equals the limit-free entry point.
         let baseline = parse_npz(tmp.path()).unwrap();
@@ -2037,21 +2004,15 @@ mod tests {
         // Three little-endian f32 arrays, shape (1000,) → 4000 bytes each.
         let data = vec![0u8; 4000];
         let tmp = tempfile::NamedTempFile::new().unwrap();
-        {
-            let file = std::fs::File::create(tmp.path()).unwrap();
-            let mut zip = zip::ZipWriter::new(file);
-            let options = zip::write::SimpleFileOptions::default()
-                .compression_method(zip::CompressionMethod::Stored);
-            for name in ["a.npy", "b.npy", "c.npy"] {
-                zip.start_file(name, options).unwrap();
-                let npy = make_npy_v1(
-                    "{'descr': '<f4', 'fortran_order': False, 'shape': (1000,), }",
-                    &data,
-                );
-                zip.write_all(&npy).unwrap();
-            }
-            zip.finish().unwrap();
-        }
+        let npy = make_npy_v1(
+            "{'descr': '<f4', 'fortran_order': False, 'shape': (1000,), }",
+            &data,
+        );
+        let entries: Vec<(&str, Method, &[u8])> = ["a.npy", "b.npy", "c.npy"]
+            .into_iter()
+            .map(|name| (name, Method::Stored, npy.as_slice()))
+            .collect();
+        std::fs::write(tmp.path(), archive(&entries).unwrap()).unwrap();
 
         // Each 4000-byte array clears a 4096-byte single-allocation cap, so with
         // no aggregate budget the file parses — isolating that the per-item cap
@@ -2089,19 +2050,15 @@ mod tests {
         // bytes → a > 100:1 expansion ratio.
         let zeros = vec![0u8; 40_000];
         let tmp = tempfile::NamedTempFile::new().unwrap();
-        {
-            let file = std::fs::File::create(tmp.path()).unwrap();
-            let mut zip = zip::ZipWriter::new(file);
-            let options = zip::write::SimpleFileOptions::default()
-                .compression_method(zip::CompressionMethod::Deflated);
-            zip.start_file("z.npy", options).unwrap();
-            let npy = make_npy_v1(
-                "{'descr': '<u1', 'fortran_order': False, 'shape': (40000,), }",
-                &zeros,
-            );
-            zip.write_all(&npy).unwrap();
-            zip.finish().unwrap();
-        }
+        let npy = make_npy_v1(
+            "{'descr': '<u1', 'fortran_order': False, 'shape': (40000,), }",
+            &zeros,
+        );
+        std::fs::write(
+            tmp.path(),
+            archive(&[("z.npy", Method::Deflated, &npy)]).unwrap(),
+        )
+        .unwrap();
 
         // A 2:1 cap rejects the high-ratio entry from metadata, before reading.
         let err = parse_npz_with_limits(
@@ -2126,19 +2083,15 @@ mod tests {
 
         // A STORED entry (ratio 1) is never falsely rejected, even at ratio 1.
         let stored = tempfile::NamedTempFile::new().unwrap();
-        {
-            let file = std::fs::File::create(stored.path()).unwrap();
-            let mut zip = zip::ZipWriter::new(file);
-            let options = zip::write::SimpleFileOptions::default()
-                .compression_method(zip::CompressionMethod::Stored);
-            zip.start_file("s.npy", options).unwrap();
-            let npy = make_npy_v1(
-                "{'descr': '<u1', 'fortran_order': False, 'shape': (16,), }",
-                &[0u8; 16],
-            );
-            zip.write_all(&npy).unwrap();
-            zip.finish().unwrap();
-        }
+        let npy = make_npy_v1(
+            "{'descr': '<u1', 'fortran_order': False, 'shape': (16,), }",
+            &[0u8; 16],
+        );
+        std::fs::write(
+            stored.path(),
+            archive(&[("s.npy", Method::Stored, &npy)]).unwrap(),
+        )
+        .unwrap();
         assert!(
             parse_npz_with_limits(
                 stored.path(),
@@ -2159,19 +2112,15 @@ mod tests {
             raw.extend_from_slice(&v.to_le_bytes());
         }
         let tmp = tempfile::NamedTempFile::new().unwrap();
-        {
-            let file = std::fs::File::create(tmp.path()).unwrap();
-            let mut zip = zip::ZipWriter::new(file);
-            let options = zip::write::SimpleFileOptions::default()
-                .compression_method(zip::CompressionMethod::Deflated);
-            zip.start_file("w.npy", options).unwrap();
-            let npy = make_npy_v1(
-                "{'descr': '<f4', 'fortran_order': False, 'shape': (6,), }",
-                &raw,
-            );
-            zip.write_all(&npy).unwrap();
-            zip.finish().unwrap();
-        }
+        let npy = make_npy_v1(
+            "{'descr': '<f4', 'fortran_order': False, 'shape': (6,), }",
+            &raw,
+        );
+        std::fs::write(
+            tmp.path(),
+            archive(&[("w.npy", Method::Deflated, &npy)]).unwrap(),
+        )
+        .unwrap();
 
         let tensors = parse_npz(tmp.path()).unwrap();
         let t = tensors.get("w").expect("w not found");
@@ -2196,21 +2145,16 @@ mod tests {
     fn parse_npz_more_entries_than_prealloc_cap() {
         const N: usize = 300; // > PREALLOC_SOFT_CAP (256)
         let tmp = tempfile::NamedTempFile::new().unwrap();
-        {
-            let file = std::fs::File::create(tmp.path()).unwrap();
-            let mut zip = zip::ZipWriter::new(file);
-            let options = zip::write::SimpleFileOptions::default()
-                .compression_method(zip::CompressionMethod::Stored);
-            for i in 0..N {
-                zip.start_file(format!("a{i}.npy"), options).unwrap();
-                let npy = make_npy_v1(
-                    "{'descr': '<u1', 'fortran_order': False, 'shape': (1,), }",
-                    &[0u8],
-                );
-                zip.write_all(&npy).unwrap();
-            }
-            zip.finish().unwrap();
-        }
+        let npy = make_npy_v1(
+            "{'descr': '<u1', 'fortran_order': False, 'shape': (1,), }",
+            &[0u8],
+        );
+        let names: Vec<String> = (0..N).map(|i| format!("a{i}.npy")).collect();
+        let entries: Vec<(&str, Method, &[u8])> = names
+            .iter()
+            .map(|name| (name.as_str(), Method::Stored, npy.as_slice()))
+            .collect();
+        std::fs::write(tmp.path(), archive(&entries).unwrap()).unwrap();
         let tensors = parse_npz(tmp.path()).unwrap();
         assert_eq!(
             tensors.len(),
@@ -2247,16 +2191,7 @@ mod tests {
             .collect();
 
         let build = |header: &str, data: &[u8]| -> Vec<u8> {
-            let mut buf = Vec::new();
-            {
-                let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
-                let options = zip::write::SimpleFileOptions::default()
-                    .compression_method(zip::CompressionMethod::Stored);
-                zip.start_file("w.npy", options).unwrap();
-                zip.write_all(&make_npy_v1(header, data)).unwrap();
-                zip.finish().unwrap();
-            }
-            buf
+            archive(&[("w.npy", Method::Stored, &make_npy_v1(header, data))]).unwrap()
         };
 
         let c_npz = build(
@@ -2296,19 +2231,11 @@ mod tests {
         let data: Vec<u8> = (0u8..24).collect();
 
         // A rank-1 array declared F-order: the two orders coincide.
-        let mut buf = Vec::new();
-        {
-            let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut buf));
-            let options = zip::write::SimpleFileOptions::default()
-                .compression_method(zip::CompressionMethod::Stored);
-            zip.start_file("v.npy", options).unwrap();
-            zip.write_all(&make_npy_v1(
-                "{'descr': '|u1', 'fortran_order': True, 'shape': (24,), }",
-                &data,
-            ))
-            .unwrap();
-            zip.finish().unwrap();
-        }
+        let npy = make_npy_v1(
+            "{'descr': '|u1', 'fortran_order': True, 'shape': (24,), }",
+            &data,
+        );
+        let buf = archive(&[("v.npy", Method::Stored, &npy)]).unwrap();
         let parsed = parse_npz_bytes(buf).expect("rank-1 F-order parse");
         assert_eq!(parsed.get("v").expect("array v").data, data);
 
@@ -2407,21 +2334,15 @@ mod tests {
     fn inspect_npz_honours_the_caller_budget() {
         let data = vec![0u8; 4000];
         let tmp = tempfile::NamedTempFile::new().unwrap();
-        {
-            let file = std::fs::File::create(tmp.path()).unwrap();
-            let mut zip = zip::ZipWriter::new(file);
-            let options = zip::write::SimpleFileOptions::default()
-                .compression_method(zip::CompressionMethod::Stored);
-            for name in ["a.npy", "b.npy", "c.npy"] {
-                zip.start_file(name, options).unwrap();
-                let npy = make_npy_v1(
-                    "{'descr': '<f4', 'fortran_order': False, 'shape': (1000,), }",
-                    &data,
-                );
-                zip.write_all(&npy).unwrap();
-            }
-            zip.finish().unwrap();
-        }
+        let npy = make_npy_v1(
+            "{'descr': '<f4', 'fortran_order': False, 'shape': (1000,), }",
+            &data,
+        );
+        let entries: Vec<(&str, Method, &[u8])> = ["a.npy", "b.npy", "c.npy"]
+            .into_iter()
+            .map(|name| (name, Method::Stored, npy.as_slice()))
+            .collect();
+        std::fs::write(tmp.path(), archive(&entries).unwrap()).unwrap();
 
         // Unbounded: three arrays, as stored.
         let info = inspect_npz(tmp.path()).unwrap();
@@ -2477,19 +2398,15 @@ mod tests {
         // One f32 array, shape (1000,) → 4000 declared bytes.
         let data = vec![0u8; 4000];
         let tmp = tempfile::NamedTempFile::new().unwrap();
-        {
-            let file = std::fs::File::create(tmp.path()).unwrap();
-            let mut zip = zip::ZipWriter::new(file);
-            let options = zip::write::SimpleFileOptions::default()
-                .compression_method(zip::CompressionMethod::Stored);
-            zip.start_file("w.npy", options).unwrap();
-            let npy = make_npy_v1(
-                "{'descr': '<f4', 'fortran_order': False, 'shape': (1000,), }",
-                &data,
-            );
-            zip.write_all(&npy).unwrap();
-            zip.finish().unwrap();
-        }
+        let npy = make_npy_v1(
+            "{'descr': '<f4', 'fortran_order': False, 'shape': (1000,), }",
+            &data,
+        );
+        std::fs::write(
+            tmp.path(),
+            archive(&[("w.npy", Method::Stored, &npy)]).unwrap(),
+        )
+        .unwrap();
 
         // Step 1: inspect (cheap, header-only) reports the declared total.
         let info = inspect_npz(tmp.path()).unwrap();
@@ -2526,27 +2443,22 @@ mod tests {
         // Build NPZ with an array whose shape would overflow usize when
         // multiplied. inspect_npz should saturate rather than panic.
         let tmp = tempfile::NamedTempFile::new().unwrap();
-        {
-            let file = std::fs::File::create(tmp.path()).unwrap();
-            let mut zip = zip::ZipWriter::new(file);
-            let options = zip::write::SimpleFileOptions::default()
-                .compression_method(zip::CompressionMethod::Stored);
-            zip.start_file("huge.npy", options).unwrap();
-
-            // Shape with dimensions that overflow when multiplied:
-            // (usize::MAX, 2) → usize::MAX * 2 overflows
-            // We encode this as NPY v1 header with huge shape.
-            // But we can't actually store usize::MAX elements — the shape
-            // in the header can claim anything. inspect_npz only reads
-            // the header, not the data, so the file can be tiny.
-            let shape_str = format!(
-                "{{'descr': '<f4', 'fortran_order': False, 'shape': ({}, 2), }}",
-                usize::MAX / 2 + 1
-            );
-            let npy = make_npy_v1(&shape_str, &[]); // no actual data
-            zip.write_all(&npy).unwrap();
-            zip.finish().unwrap();
-        }
+        // Shape with dimensions that overflow when multiplied:
+        // (usize::MAX, 2) → usize::MAX * 2 overflows
+        // We encode this as NPY v1 header with huge shape.
+        // But we can't actually store usize::MAX elements — the shape
+        // in the header can claim anything. inspect_npz only reads
+        // the header, not the data, so the file can be tiny.
+        let shape_str = format!(
+            "{{'descr': '<f4', 'fortran_order': False, 'shape': ({}, 2), }}",
+            usize::MAX / 2 + 1
+        );
+        let npy = make_npy_v1(&shape_str, &[]); // no actual data
+        std::fs::write(
+            tmp.path(),
+            archive(&[("huge.npy", Method::Stored, &npy)]).unwrap(),
+        )
+        .unwrap();
 
         let info = inspect_npz(tmp.path()).unwrap();
         assert_eq!(info.tensors.len(), 1);
@@ -2562,19 +2474,9 @@ mod tests {
     /// raw archive bytes — callers can wrap them in a Cursor to test the
     /// reader-generic API.
     fn make_in_memory_npz(arr_name: &str, header_str: &str, data: &[u8]) -> Vec<u8> {
-        let mut buf: Vec<u8> = Vec::new();
-        {
-            let cursor = std::io::Cursor::new(&mut buf);
-            let mut zip = zip::ZipWriter::new(cursor);
-            let options = zip::write::SimpleFileOptions::default()
-                .compression_method(zip::CompressionMethod::Stored);
-            let entry_name = format!("{arr_name}.npy");
-            zip.start_file(&entry_name, options).unwrap();
-            let npy = make_npy_v1(header_str, data);
-            zip.write_all(&npy).unwrap();
-            zip.finish().unwrap();
-        }
-        buf
+        let entry_name = format!("{arr_name}.npy");
+        let npy = make_npy_v1(header_str, data);
+        archive(&[(&entry_name, Method::Stored, &npy)]).unwrap()
     }
 
     /// `inspect_npz_from_reader` over an in-memory `Cursor` returns the same
@@ -2585,31 +2487,21 @@ mod tests {
     #[test]
     fn inspect_from_reader_matches_path() {
         // Build a multi-array NPZ in memory: one F32 [2, 3] and one I64 [4].
-        let mut buf: Vec<u8> = Vec::new();
-        {
-            let cursor = std::io::Cursor::new(&mut buf);
-            let mut zip = zip::ZipWriter::new(cursor);
-            let options = zip::write::SimpleFileOptions::default()
-                .compression_method(zip::CompressionMethod::Stored);
-
-            // Array 1: F32 [2, 3] = 24 bytes
-            zip.start_file("weights.npy", options).unwrap();
-            let npy1 = make_npy_v1(
-                "{'descr': '<f4', 'fortran_order': False, 'shape': (2, 3), }",
-                &[0u8; 24],
-            );
-            zip.write_all(&npy1).unwrap();
-
-            // Array 2: I64 [4] = 32 bytes
-            zip.start_file("indices.npy", options).unwrap();
-            let npy2 = make_npy_v1(
-                "{'descr': '<i8', 'fortran_order': False, 'shape': (4,), }",
-                &[0u8; 32],
-            );
-            zip.write_all(&npy2).unwrap();
-
-            zip.finish().unwrap();
-        }
+        // Array 1: F32 [2, 3] = 24 bytes
+        let npy1 = make_npy_v1(
+            "{'descr': '<f4', 'fortran_order': False, 'shape': (2, 3), }",
+            &[0u8; 24],
+        );
+        // Array 2: I64 [4] = 32 bytes
+        let npy2 = make_npy_v1(
+            "{'descr': '<i8', 'fortran_order': False, 'shape': (4,), }",
+            &[0u8; 32],
+        );
+        let buf = archive(&[
+            ("weights.npy", Method::Stored, npy1.as_slice()),
+            ("indices.npy", Method::Stored, npy2.as_slice()),
+        ])
+        .unwrap();
 
         // Write the same bytes to a temp file for the path-based comparison.
         let tmp = tempfile::NamedTempFile::new().unwrap();
@@ -2641,12 +2533,7 @@ mod tests {
     /// for the path-based variant.
     #[test]
     fn inspect_from_reader_empty_archive() {
-        let mut buf: Vec<u8> = Vec::new();
-        {
-            let cursor = std::io::Cursor::new(&mut buf);
-            let zip = zip::ZipWriter::new(cursor);
-            zip.finish().unwrap();
-        }
+        let buf = archive(&[]).unwrap();
         let info = inspect_npz_from_reader(std::io::Cursor::new(&buf)).unwrap();
         assert!(info.tensors.is_empty());
         assert_eq!(info.total_bytes, 0);

@@ -55,7 +55,6 @@
 mod common;
 
 use std::collections::HashMap;
-use std::io::Write;
 use std::path::PathBuf;
 
 use criterion::{Criterion, Throughput, black_box, criterion_group, criterion_main};
@@ -67,6 +66,7 @@ use anamnesis::{
 };
 
 use common::synth_bytes;
+use common::zip_writer::{Method, ZipBuilder};
 
 // ---------------------------------------------------------------------------
 // Synthetic fixture sizes
@@ -123,16 +123,12 @@ fn build_safetensors_fixture() -> (tempfile::TempDir, PathBuf) {
 fn build_npz_fixture() -> (tempfile::TempDir, PathBuf) {
     let dir = tempfile::tempdir().expect("create temp dir");
     let path = dir.path().join("synth.npz");
-    let file = std::fs::File::create(&path).expect("create npz file");
-    let mut zip = zip::ZipWriter::new(file);
-    let options: zip::write::SimpleFileOptions =
-        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    let mut zip = ZipBuilder::new();
 
     let payload: Vec<u8> = synth_bytes(ELEMENTS_PER_TENSOR * 4);
 
     for i in 0..N_TENSORS {
         let entry = format!("layer_{i:03}.npy");
-        zip.start_file(&entry, options).expect("start zip entry");
         // Minimal NPY v1.0 header: magic + version + u16 header_len + dict + pad + newline.
         let shape_tuple = format!("({ELEMENTS_PER_TENSOR},)");
         let dict = format!("{{'descr': '<f4', 'fortran_order': False, 'shape': {shape_tuple}, }}");
@@ -149,9 +145,10 @@ fn build_npz_fixture() -> (tempfile::TempDir, PathBuf) {
         entry_bytes.extend_from_slice(&header_len_u16.to_le_bytes());
         entry_bytes.extend_from_slice(&header);
         entry_bytes.extend_from_slice(&payload);
-        zip.write_all(&entry_bytes).expect("write entry bytes");
+        zip.add(&entry, Method::Stored, &entry_bytes)
+            .expect("add zip entry");
     }
-    zip.finish().expect("finalise zip");
+    std::fs::write(&path, zip.finish().expect("finalise zip")).expect("write npz file");
     (dir, path)
 }
 

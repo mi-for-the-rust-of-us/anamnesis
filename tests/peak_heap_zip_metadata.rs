@@ -1,32 +1,33 @@
 // SPDX-License-Identifier: MIT OR Apache-2.0
 
-//! Phase 6.12 metadata-reduction measurement: the vendored ZIP
-//! central-directory reader vs the `zip` crate's `ZipArchive::new`.
+//! Phase 6.12 metadata measurement for the vendored ZIP central-directory
+//! reader, kept as a regression guard.
 //!
-//! `ZipArchive::new` eagerly materialises the whole central directory into a
-//! fat per-entry `ZipFileData` record; anamnesis needs only a
-//! `name → (offset, size)` index. This binary parses a 50 000-tiny-entry
-//! `.pth` archive both ways under `dhat` and reports the resident and peak
-//! metadata heap, so the reduction is reproducible and recorded.
+//! anamnesis needs only a `name → (offset, size)` index of a `.pth` archive.
+//! This binary parses a 50 000-tiny-entry `.pth` archive under `dhat`, reports
+//! the resident and peak metadata heap, and asserts that the resident index
+//! stays within `MAX_RESIDENT_BYTES_PER_ENTRY` bytes per entry.
 //!
-//! Measured on the dev machine (release, 50 001 entries): resident metadata
-//! drops from **337 B/entry** (`zip` crate, 16.9 MB) to **41 B/entry**
-//! (vendored `parse_pth`, 2.1 MB) — an **8.07× resident reduction** (3.12× on
-//! peak). The 41 B/entry matches the Phase 6.8 analysis's ~40 B/entry target
-//! (achieved by indexing entries in a sorted, `shrink_to_fit`-trimmed
-//! `Vec<(Box<str>, usize, usize)>` rather than a `HashMap<String, …>` — no
-//! hash-table power-of-two bucket slack, no `String` capacity word). That
-//! analysis projected ~12×, but on these short entry names the `zip` crate
-//! measures 337 B/entry (not the estimated ~500), so ~8× is the real ceiling
-//! and the vendored index now sits at it.
+//! Measured on the dev machine (release, 50 001 entries): **41 B/entry**
+//! resident (2.1 MB). That matches the Phase 6.8 analysis's ~40 B/entry
+//! target, reached by indexing entries in a sorted, `shrink_to_fit`-trimmed
+//! `Vec<(Box<str>, usize, usize)>` rather than a `HashMap<String, …>`: no
+//! hash-table power-of-two bucket slack, no `String` capacity word.
 //!
-//! Both measurements go through what each library actually exposes: the
-//! vendored reader via the public `parse_pth` (the `.pth` mmap path, with a
-//! trivial empty-`state_dict` pickle so the pickle VM contributes ~nothing and
-//! the container index dominates), and the `zip` crate via `ZipArchive::new`
-//! (the call `parse_pth` used before Phase 6.12). `dhat` tracks the global
-//! allocator, so the memory-mapped file body is **not** counted — only the
-//! container metadata heap, which is the quantity under comparison.
+//! Until Phase 7.12 the binary also measured the `zip` crate's
+//! `ZipArchive::new`, the call `parse_pth` made before Phase 6.12, which
+//! materialises a fat `ZipFileData` record per entry: 337 B/entry (16.9 MB),
+//! so the vendored index was an 8.07x resident reduction (3.12x on peak).
+//! Phase 7.12 dropped `zip` from the dev-dependencies, and the comparison
+//! became an absolute bound. 64 B/entry leaves room for allocator and layout
+//! drift over the measured 41, and still fails long before the index could
+//! drift back towards a per-entry record.
+//!
+//! The measurement goes through the public `parse_pth` (the `.pth` mmap path,
+//! with a trivial empty-`state_dict` pickle so the pickle VM contributes
+//! almost nothing and the container index dominates). `dhat` tracks the global
+//! allocator, so the memory-mapped file body is **not** counted: only the
+//! container metadata heap is.
 //!
 //! Behind `#[ignore]` so default `cargo test` skips it. Run with:
 //!
@@ -48,9 +49,8 @@
 
 mod common;
 
-use std::io::Write;
-
 use common::heap::dhat_lock;
+use common::zip_writer::{Method, ZipBuilder};
 
 #[global_allocator]
 static ALLOC: dhat::Alloc = dhat::Alloc;
@@ -60,24 +60,25 @@ static ALLOC: dhat::Alloc = dhat::Alloc;
 /// `STOP`). The tensor-data entries are unreferenced by the pickle, so
 /// `parse_pth` indexes all `n + 1` entries but extracts zero tensors.
 fn build_many_entry_pth(n: usize) -> tempfile::NamedTempFile {
-    let tmp = tempfile::NamedTempFile::new().unwrap();
-    {
-        let file = std::fs::File::create(tmp.path()).unwrap();
-        let mut writer = zip::ZipWriter::new(file);
-        let opts = zip::write::SimpleFileOptions::default()
-            .compression_method(zip::CompressionMethod::Stored);
-        writer.start_file("archive/data.pkl", opts).unwrap();
-        writer.write_all(&[0x80, 0x02, b'}', b'.']).unwrap();
-        for i in 0..n {
-            writer
-                .start_file(format!("archive/data/{i}"), opts)
-                .unwrap();
-            writer.write_all(&[0u8]).unwrap();
-        }
-        writer.finish().unwrap();
+    let mut zip = ZipBuilder::new();
+    zip.add(
+        "archive/data.pkl",
+        Method::Stored,
+        &[0x80, 0x02, b'}', b'.'],
+    )
+    .unwrap();
+    for i in 0..n {
+        zip.add(&format!("archive/data/{i}"), Method::Stored, &[0u8])
+            .unwrap();
     }
+    let tmp = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(tmp.path(), zip.finish().unwrap()).unwrap();
     tmp
 }
+
+/// The most resident index heap the vendored reader may hold per archive entry.
+/// Measured: 41 B/entry (v0.6.7, unchanged at v0.7.12). See the module header.
+const MAX_RESIDENT_BYTES_PER_ENTRY: usize = 64;
 
 /// Resident (`curr_bytes`) and peak (`max_bytes`) heap captured around one
 /// container parse.
@@ -87,8 +88,8 @@ struct HeapSample {
 }
 
 #[test]
-#[ignore = "dhat metadata-reduction measurement; run with --ignored --nocapture"]
-fn zip_container_metadata_reduction() {
+#[ignore = "dhat metadata measurement; run with --ignored --nocapture"]
+fn zip_container_metadata_stays_bounded() {
     const N: usize = 50_000;
 
     // Held for the whole body, not just the profiler: `dhat` counts every
@@ -113,46 +114,19 @@ fn zip_container_metadata_reduction() {
         }
     };
 
-    // The `zip` crate's `ZipArchive::new` — the path replaced in Phase 6.12.
-    let zip_crate = {
-        let profiler = dhat::Profiler::builder().testing().build();
-        let file = std::fs::File::open(tmp.path()).unwrap();
-        let archive = zip::ZipArchive::new(file).expect("ZipArchive::new");
-        assert!(archive.len() >= N, "archive should hold all entries");
-        let stats = dhat::HeapStats::get();
-        drop(archive);
-        drop(profiler);
-        HeapSample {
-            resident: stats.curr_bytes,
-            peak: stats.max_bytes,
-        }
-    };
-
     eprintln!("ZIP container metadata over {entries} entries (50k tiny STORED + data.pkl):");
     eprintln!(
-        "  vendored (parse_pth)      resident={} B ({} B/entry)  peak={} B",
+        "  vendored (parse_pth)  resident={} B ({} B/entry)  peak={} B",
         vendored.resident,
         vendored.resident / entries,
         vendored.peak,
     );
-    eprintln!(
-        "  zip::ZipArchive::new      resident={} B ({} B/entry)  peak={} B",
-        zip_crate.resident,
-        zip_crate.resident / entries,
-        zip_crate.peak,
-    );
-    eprintln!(
-        "  reduction: resident {:.2}x, peak {:.2}x",
-        zip_crate.resident as f64 / vendored.resident.max(1) as f64,
-        zip_crate.peak as f64 / vendored.peak.max(1) as f64,
-    );
 
-    // Regression guard: the vendored reader's resident metadata must stay well
-    // below the `zip` crate's fat per-entry records.
+    // Regression guard: the resident index stays within the per-entry bound.
     assert!(
-        vendored.resident < zip_crate.resident,
-        "expected a resident-metadata reduction, got vendored {} B >= zip {} B",
+        vendored.resident <= MAX_RESIDENT_BYTES_PER_ENTRY * entries,
+        "resident metadata {} B is {} B/entry, over the {MAX_RESIDENT_BYTES_PER_ENTRY} B/entry bound",
         vendored.resident,
-        zip_crate.resident,
+        vendored.resident / entries,
     );
 }

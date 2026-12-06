@@ -5,6 +5,8 @@
 
 use std::path::PathBuf;
 
+use super::zip_writer::{Method, archive};
+
 /// Builds an in-memory `BF16` `safetensors` file from a tensor list. Inputs:
 /// (name, row-major shape, `BF16` LE bytes). Tensors are emitted in the
 /// `safetensors` crate's iteration order: for round-trip tests, that ordering
@@ -81,13 +83,9 @@ pub fn build_gptq_checkpoint() -> Vec<u8> {
 
 /// Builds a tiny `F32` `NPZ` archive (a `ZIP` of `.npy` entries) in-memory.
 pub fn build_npz_f32(tensors: &[(&str, &[usize], &[u8])]) -> Vec<u8> {
-    use std::io::Write;
-    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::<u8>::new()));
-    let options: zip::write::SimpleFileOptions =
-        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+    let mut entries: Vec<(String, Vec<u8>)> = Vec::with_capacity(tensors.len());
     for (name, shape, data) in tensors {
         let entry = format!("{name}.npy");
-        zip.start_file(&entry, options).unwrap();
         // Write minimal NPY v1.0 header: magic + version + header_len + dict + padding.
         let shape_str: Vec<String> = shape.iter().map(usize::to_string).collect();
         let shape_tuple = if shape.len() == 1 {
@@ -111,9 +109,13 @@ pub fn build_npz_f32(tensors: &[(&str, &[usize], &[u8])]) -> Vec<u8> {
         entry_bytes.extend_from_slice(&header_len_u16.to_le_bytes());
         entry_bytes.extend_from_slice(&header);
         entry_bytes.extend_from_slice(data);
-        zip.write_all(&entry_bytes).unwrap();
+        entries.push((entry, entry_bytes));
     }
-    zip.finish().unwrap().into_inner()
+    let refs: Vec<(&str, Method, &[u8])> = entries
+        .iter()
+        .map(|(name, bytes)| (name.as_str(), Method::Stored, bytes.as_slice()))
+        .collect();
+    archive(&refs).unwrap()
 }
 
 /// An `NPY` v2 file: magic (6) + version (2) + `u32` header length (4), then
@@ -137,21 +139,21 @@ fn npy_v2(dict: &str, data: &[u8]) -> Vec<u8> {
 /// newline-terminated as `NumPy` does), so a test can declare shapes, orders and
 /// dtypes `build_npz_f32` would never produce.
 pub fn build_npz_raw(entries: &[(&str, &str, &[u8])]) -> Vec<u8> {
-    use std::io::Write;
-    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::<u8>::new()));
-    let options: zip::write::SimpleFileOptions =
-        zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
-    for (name, dict, data) in entries {
-        zip.start_file(format!("{name}.npy"), options).unwrap();
-        zip.write_all(&npy_v2(dict, data)).unwrap();
-    }
-    zip.finish().unwrap().into_inner()
+    let owned: Vec<(String, Vec<u8>)> = entries
+        .iter()
+        .map(|(name, dict, data)| (format!("{name}.npy"), npy_v2(dict, data)))
+        .collect();
+    let refs: Vec<(&str, Method, &[u8])> = owned
+        .iter()
+        .map(|(name, npy)| (name.as_str(), Method::Stored, npy.as_slice()))
+        .collect();
+    archive(&refs).unwrap()
 }
 
 /// A one-array `NPZ` (entry `w.npy`, `STORED` or `DEFLATE`) whose central
 /// directory then claims `declared_size` uncompressed bytes, whatever the entry
 /// really holds (`None` leaves the honest size): the size lie behind Phase 7.9
-/// audit finding M-6. The archive is written by the `zip` crate and only the
+/// audit finding M-6. The archive is written by the test writer and only the
 /// central-directory field is patched, which is the one the vendored reader
 /// trusts.
 pub fn npz_with_declared_size(
@@ -160,22 +162,14 @@ pub fn npz_with_declared_size(
     deflate: bool,
     declared_size: Option<u32>,
 ) -> Vec<u8> {
-    use std::io::Write;
     let npy = npy_v2(dict, data);
 
     let method = if deflate {
-        zip::CompressionMethod::Deflated
+        Method::Deflated
     } else {
-        zip::CompressionMethod::Stored
+        Method::Stored
     };
-    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::<u8>::new()));
-    zip.start_file(
-        "w.npy",
-        zip::write::SimpleFileOptions::default().compression_method(method),
-    )
-    .unwrap();
-    zip.write_all(&npy).unwrap();
-    let mut bytes = zip.finish().unwrap().into_inner();
+    let mut bytes = archive(&[("w.npy", method, &npy)]).unwrap();
     let Some(declared_size) = declared_size else {
         return bytes;
     };

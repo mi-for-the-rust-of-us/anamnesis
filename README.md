@@ -255,9 +255,9 @@ and [`docs/perf-experiments.md`](docs/perf-experiments.md).
 
 ### Verifying the correctness claims yourself
 
-The crate published to crates.io is under 1 MiB and **excludes `tests/`**, because
-the cross-validation corpus is 6.3 MiB of binary goldens that no consumer's
-build can reach. The corpus ships with every
+The crate published to crates.io is under 1 MiB, a limit CI enforces, and
+**excludes `tests/`**, because the cross-validation corpus is about 20 MiB of
+binary goldens that no consumer's build can reach. The corpus ships with every
 [GitHub Release](https://github.com/mi-for-the-rust-of-us/anamnesis/releases)
 instead: the *Source code (tar.gz)* asset carries `tests/` verbatim.
 
@@ -266,17 +266,30 @@ instead: the *Source code (tar.gz)* asset carries `tests/` verbatim.
 ./scripts/verify-claims.sh        # Windows: .\scripts\verify-claims.ps1
 ```
 
-That runs the `cross_validation_*` suites and prints which reference produced
-each family's goldens (`gguf-py`, `bitsandbytes`, `AutoAWQ`, `GPTQModel`,
-PyTorch, NumPy). Be clear on what it establishes: it checks anamnesis against
-goldens **committed to this repository**, and does not re-derive them. The
+That runs the `cross_validation_*` suites and the `ZIP` corpus check, and prints
+which reference produced each family's goldens (`gguf-py`, `bitsandbytes`,
+`AutoAWQ`, `GPTQModel`, PyTorch, NumPy, Python's `zipfile`). Be clear on what
+it establishes: it checks anamnesis against goldens **committed to this
+repository**, and does not re-derive them. The
 script explains how to do that stronger check: for `GGUF`, regenerate the
 fixtures with `gguf-py` pinned to llama.cpp `1b6935b` (the PyPI release
 predates `Q2_0` and `F8_E4M3`) and confirm `git` sees no change. The
 synthetic fixtures need nothing more; the real-model ones need their source
 models, and the types `gguf-py` cannot quantise need ggml's C harness.
+The `ZIP` reader behind `.npz` and `.pth` is checked against archives written by
+`zipfile`, `numpy.savez` and `torch.save`, and
+`python tests/fixtures/zip_reference/generate_zip.py --check` re-derives that
+corpus's manifest with nothing but Python.
 
 ## Documentation
+
+These documents live in the repository, not in the crate published to crates.io,
+which ships only the source, this README, the CHANGELOG, the licences and the
+security policy. Read them on
+[GitHub](https://github.com/mi-for-the-rust-of-us/anamnesis/tree/main/docs), where
+the links below lead, or in the *Source code* tarball of any
+[release](https://github.com/mi-for-the-rust-of-us/anamnesis/releases). The API
+reference is on [docs.rs](https://docs.rs/anamnesis).
 
 | Doc | |
 |-----|---|

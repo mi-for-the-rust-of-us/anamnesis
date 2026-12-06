@@ -21,7 +21,8 @@ path = ".."
 features = ["npz", "pth", "gguf", "gptq", "awq", "bnb", "nvfp4"]
 
 # Own workspace so it is not absorbed into the parent; the published
-# `anamnesis` crate excludes `/fuzz` entirely (see the root `Cargo.toml`).
+# `anamnesis` crate leaves `/fuzz` out entirely (it is not in the root
+# `Cargo.toml`'s `include` allowlist).
 [workspace]
 
 [profile.release]

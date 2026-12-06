@@ -5,6 +5,77 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **A reference corpus for the `ZIP` container reader** behind `.npz` and
+  `.pth`, in `tests/fixtures/zip_reference/`. Its archives are written by the
+  tools that write real model files: Python's `zipfile` (stored, deflated,
+  mixed, `force_zip64`, a comment, an empty archive, an unseekable stream),
+  `numpy.savez`, `numpy.savez_compressed` and `torch.save`. They carry layouts
+  the reader had never been checked against, because its previous oracle, the
+  `zip` crate, only ever read archives it had written itself: a ZIP64 extra
+  field in the local header and not the central directory (numpy), data
+  descriptors, and `torch.save`'s 64-byte data alignment with a ZIP64 end
+  record. A 256-archive random sweep and four committed real fixtures complete
+  it. `manifest.json` records what `zipfile` and the raw bytes say about every
+  entry, and the in-crate `zip_corpus_*` tests check the reader against it
+  field by field, payloads included. The reader agreed with all of it
+  unchanged. `generate_zip.py --check` re-derives the manifest from the
+  committed archives with nothing but Python.
+- **`verify-claims` runs a 13th suite**, `lib/zip_corpus`: the corpus check
+  above, run from the library crate because the reader is crate-private.
+
+### Changed
+
+- **Every test and bench `ZIP` fixture is built by a test-only writer**,
+  `src/parse/zip/test_writer.rs` (`std` and `flate2` only), which the
+  library's tests, `tests/common` and the benches share as one source file. It
+  lives under `src/` because the published crate ships `src/` and `benches/`
+  but not `tests/`; it is compiled only under `cfg(test)`, so a consumer's
+  build never sees it. It is a
+  fixture builder, not an oracle: the corpus above is. The `parsing` bench's
+  `.npz` comes out at the same size as before (8,418,070 bytes), so that bench
+  measures the same input.
+- **`peak_heap_zip_metadata` asserts an absolute bound**: the vendored reader's
+  resident index must stay within 64 B/entry on a 50,001-entry archive
+  (measured: 41, unchanged since v0.6.7). It replaces the comparison with the
+  `zip` crate (337 B/entry), which the test can no longer make.
+- **The published crate ships only what it needs: 588 KiB instead of 920 KiB.**
+  `Cargo.toml`'s `exclude` list became an `include` allowlist: `src/`,
+  `benches/`, the README, CHANGELOG, licences and security policy. The
+  exclude list shipped every file nobody remembered to name, and a third of the
+  crate had become repository material (`ROADMAP.md`, internal plans and issue
+  drafts, CI and scripts). The user docs (FAQ, tutorials, CLI reference) stay on
+  GitHub and in every release's source tarball, and the README now says so.
+  CI fails if the crate passes 1 MiB, the size the README quotes.
+- **`Cargo.toml` drops `package.homepage`**, which repeated `repository`
+  and which current `cargo` warns about on every build (the
+  `cargo::redundant_homepage` lint). crates.io still links the repository.
+
+### Fixed
+
+- **The `dequant` bench compiles from the published crate.** It embedded its
+  `Ollama` `Q8_0` fixture with `include_bytes!` from `tests/`, which the
+  crate excludes, so the bench target failed to build from the unpacked
+  `.crate` (since v0.7.3). It now reads the fixture at run time and skips
+  that one group, with a message, when `tests/` is absent. The
+  run-one-group commands in `benches/README.md` also name the features those
+  bench targets require.
+
+### Removed
+
+- **The `zip` dev-dependency** (2.4.2), with the five crates only it pulled
+  in (`arbitrary`, `derive_arbitrary`, `displaydoc`, `indexmap`, `hashbrown`
+  0.17). Its two roles have passed to the test writer and the reference corpus,
+  and its `differential_random_archives` sweep to `zip_corpus_sweep`, which
+  checks the same 256-archive spec on archives written by `zipfile`.
+  `deny.toml`'s advisory ignore list is empty again: the six RustSec advisories
+  against `zip` accepted since 2026-10-19 (RUSTSEC-2026-0367, 0368, 0369, 0429,
+  0545, 0548) no longer apply. Nothing changes for users: `zip` never shipped
+  in the published crate.
+
 ## [0.7.11] - 2026-11-07
 
 ### Added

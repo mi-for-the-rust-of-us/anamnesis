@@ -134,9 +134,10 @@ Before tagging a release (`v*`), complete these steps in order:
      compiles nothing: no dependency build script ever runs in the job that
      can mint a publish token;
    - `release` runs `gh release create` for the tag. The Release is what
-     carries the test corpus, because `Cargo.toml`'s `exclude` keeps `tests/`
-     out of the published crate (under 1 MiB instead of 4.8 MiB), and GitHub's
-     per-tag source tarball ships it verbatim.
+     carries the test corpus, because `Cargo.toml`'s `include` allowlist ships
+     only `src/`, `benches/` and the conventional top-level files, leaving
+     `tests/` out of the published crate, and GitHub's per-tag source tarball
+     ships it verbatim.
 9. Check the Release actually appeared and its notes are the right section.
    If `release` failed *after* `publish` succeeded, **do not re-run the
    workflow**: the publish step would fail on the already-taken version and
@@ -158,7 +159,14 @@ Before tagging a release (`v*`), complete these steps in order:
 **Two checks specific to the packaging split**, worth running before the tag:
 
 - `cargo package --list | grep '^tests/'` must print **nothing**. If it does,
-  the `exclude` regressed and the crate is about to grow ~8×.
+  the `include` list regressed and the crate is about to grow ~8×.
+  CI's `packaged` job (`.github/workflows/ci.yml`) runs this check on every
+  push, fails if the `.crate` passes 1 MiB, and builds every target of the
+  unpacked crate with all features,
+  which catches code in `src/` or `benches/` that reaches into `tests/` at
+  compile time (`#[path]`, `include_bytes!`). To reproduce it by hand, extract
+  the `.crate` with `tar -xzmf`: without `-m` every file keeps cargo's fixed
+  2006 mtime, and a reused target dir reports a stale pass.
 - `scripts/verify-claims.sh` (or `.ps1`) should pass from a clean checkout.
   That is the path the README points a consumer at for verifying the
   correctness claims, so it needs to work at the tag, not just on your

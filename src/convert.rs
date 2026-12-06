@@ -3219,30 +3219,25 @@ mod quantized_gguf_tests {
     #[test]
     fn detection_and_convert_bytes_honour_the_caller_budget() {
         // A small NPZ, built through the same writer the NPZ tests use.
-        let mut archive = Vec::new();
-        {
-            let mut zip = zip::ZipWriter::new(std::io::Cursor::new(&mut archive));
-            let opts = zip::write::SimpleFileOptions::default()
-                .compression_method(zip::CompressionMethod::Stored);
-            for name in ["a.npy", "b.npy"] {
-                zip.start_file(name, opts).expect("start entry");
-                let header = "{'descr': '<f4', 'fortran_order': False, 'shape': (2,), }";
-                let mut npy = b"\x93NUMPY\x01\x00".to_vec();
-                let mut padded = header.as_bytes().to_vec();
-                while !(10 + padded.len() + 1).is_multiple_of(64) {
-                    padded.push(b' ');
-                }
-                padded.push(b'\n');
-                // CAST: usize → u16, the padded header is 64 bytes by
-                // construction and the format's own field is `u16`.
-                #[allow(clippy::as_conversions, clippy::cast_possible_truncation)]
-                npy.extend_from_slice(&(padded.len() as u16).to_le_bytes());
-                npy.extend_from_slice(&padded);
-                npy.extend_from_slice(&[0u8; 8]);
-                std::io::Write::write_all(&mut zip, &npy).expect("write entry");
-            }
-            zip.finish().expect("finish archive");
+        use crate::parse::zip::test_writer::{Method, archive as zip_archive};
+        let header = "{'descr': '<f4', 'fortran_order': False, 'shape': (2,), }";
+        let mut npy = b"\x93NUMPY\x01\x00".to_vec();
+        let mut padded = header.as_bytes().to_vec();
+        while !(10 + padded.len() + 1).is_multiple_of(64) {
+            padded.push(b' ');
         }
+        padded.push(b'\n');
+        // CAST: usize → u16, the padded header is 64 bytes by
+        // construction and the format's own field is `u16`.
+        #[allow(clippy::as_conversions, clippy::cast_possible_truncation)]
+        npy.extend_from_slice(&(padded.len() as u16).to_le_bytes());
+        npy.extend_from_slice(&padded);
+        npy.extend_from_slice(&[0u8; 8]);
+        let archive = zip_archive(&[
+            ("a.npy", Method::Stored, npy.as_slice()),
+            ("b.npy", Method::Stored, npy.as_slice()),
+        ])
+        .expect("build archive");
 
         // Unbounded detection sees an NPZ.
         assert_eq!(

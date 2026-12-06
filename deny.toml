@@ -22,26 +22,10 @@ yanked = "deny"
 # reports an unmaintained crate only when the workspace depends on it directly.
 # "all" keeps the promise above for transitive dependencies too.
 unmaintained = "all"
-ignore = [
-    # `zip` is a dev-dependency only (test fixture writer + differential oracle
-    # for the vendored `src/parse/zip.rs` reader, Phase 6.12), never built by
-    # `cargo install`. The repository calls `ZipWriter`, and, as the oracle,
-    # `ZipArchive::new`, `len` and `by_name` on archives it wrote itself. None
-    # of the six advisories is reachable from there:
-    # - 0367, 0368, 0369, 0429 need `ZipArchive::extract` or
-    #   `ZipStreamReader::extract`, which nothing calls;
-    # - 0545 is in the WinZip AES reader, compiled only with the `aes-crypto`
-    #   feature, which is not enabled (only `deflate-flate2`);
-    # - 0548 is in `ZipStreamReader`, which nothing uses.
-    # Every fix needs `zip` 9. Remove all six once `zip` is dropped
-    # (Phase 7.12).
-    { id = "RUSTSEC-2026-0367", reason = "dev-only zip; extraction API unused" },
-    { id = "RUSTSEC-2026-0368", reason = "dev-only zip; extraction API unused" },
-    { id = "RUSTSEC-2026-0369", reason = "dev-only zip; extraction API unused" },
-    { id = "RUSTSEC-2026-0429", reason = "dev-only zip; extraction API unused" },
-    { id = "RUSTSEC-2026-0545", reason = "dev-only zip; aes-crypto feature not compiled" },
-    { id = "RUSTSEC-2026-0548", reason = "dev-only zip; ZipStreamReader unused" },
-]
+# Empty since Phase 7.12 dropped the `zip` dev-dependency, whose six
+# advisories (RUSTSEC-2026-0367, 0368, 0369, 0429, 0545, 0548) were the only
+# ones ever accepted here.
+ignore = []
 
 [licenses]
 # Permissive licences only, matching the crate's own MIT OR Apache-2.0.

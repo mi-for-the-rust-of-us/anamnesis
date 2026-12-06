@@ -40,8 +40,8 @@ works if the two are kept apart and the source is left alone.
 
 ## Packaging
 
-`/__reports__` is in `Cargo.toml`'s `exclude`, so nothing here ships in the
-published crate. It is carried in the git repository and in GitHub's per-tag
+`/__reports__` is not in `Cargo.toml`'s `include` allowlist, so nothing here
+ships in the published crate. It is carried in the git repository and in GitHub's per-tag
 source tarball, which is where a reader verifying a claim will look.
 
 Keep studies small. Charts belong here; multi-megabyte artefacts do not.

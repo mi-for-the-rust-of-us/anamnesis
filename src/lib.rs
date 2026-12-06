@@ -121,8 +121,8 @@
 //! Phase 6.5 ships three dev-only validation tracks. None of them
 //! affect a dependent's build: dev-dependencies (`dhat`, `criterion`) never
 //! reach a consumer, `tests/` is left out of the published crate by the
-//! manifest's `exclude`, and `benches/` ships only because its `[[bench]]`
-//! targets are declared explicitly, never built for a dependent.
+//! manifest's `include` allowlist, and `benches/` ships only because its
+//! `[[bench]]` targets are declared explicitly, never built for a dependent.
 //!
 //! 1. **Criterion runtime benchmarks** (`benches/dequant.rs`,
 //!    `benches/parsing.rs`) — throughput baselines per kernel family
