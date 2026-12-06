@@ -109,9 +109,9 @@ it into an in-tree regression fixture.
 
 `Cargo.toml`, `fuzz_targets/`, `common/`, this README, and `.gitignore` are tracked. The
 generated `corpus/`, `artifacts/`, `target/`, and `coverage/` directories are
-git-ignored. The whole `fuzz/` tree is excluded from the published crate via
-`exclude = ["/fuzz"]` in the root `Cargo.toml`, so ordinary users never build
-it and it never ships to crates.io.
+git-ignored. The whole `fuzz/` tree stays out of the published crate, which
+ships only what the root `Cargo.toml`'s `include` allowlist names, so ordinary
+users never build it and it never ships to crates.io.
 
 ## Status
 

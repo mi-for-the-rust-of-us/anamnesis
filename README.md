@@ -255,9 +255,9 @@ and [`docs/perf-experiments.md`](docs/perf-experiments.md).
 
 ### Verifying the correctness claims yourself
 
-The crate published to crates.io is under 1 MiB and **excludes `tests/`**, because
-the cross-validation corpus is about 20 MiB of binary goldens that no consumer's
-build can reach. The corpus ships with every
+The crate published to crates.io is under 1 MiB, a limit CI enforces, and
+**excludes `tests/`**, because the cross-validation corpus is about 20 MiB of
+binary goldens that no consumer's build can reach. The corpus ships with every
 [GitHub Release](https://github.com/mi-for-the-rust-of-us/anamnesis/releases)
 instead: the *Source code (tar.gz)* asset carries `tests/` verbatim.
 
@@ -282,6 +282,14 @@ The `ZIP` reader behind `.npz` and `.pth` is checked against archives written by
 corpus's manifest with nothing but Python.
 
 ## Documentation
+
+These documents live in the repository, not in the crate published to crates.io,
+which ships only the source, this README, the CHANGELOG, the licences and the
+security policy. Read them on
+[GitHub](https://github.com/mi-for-the-rust-of-us/anamnesis/tree/main/docs), where
+the links below lead, or in the *Source code* tarball of any
+[release](https://github.com/mi-for-the-rust-of-us/anamnesis/releases). The API
+reference is on [docs.rs](https://docs.rs/anamnesis).
 
 | Doc | |
 |-----|---|

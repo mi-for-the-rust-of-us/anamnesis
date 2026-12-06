@@ -64,8 +64,8 @@ jobs:
           rustup target add i686-unknown-linux-gnu
           cargo check --locked --target i686-unknown-linux-gnu --all-features
 
-  # The published crate excludes `tests/` (see `exclude` in Cargo.toml) but
-  # ships `src/` and `benches/`, so anything compiled from those two that
+  # The published crate ships `src/` and `benches/` but not `tests/` (see the
+  # `include` allowlist in Cargo.toml), so anything compiled from those two that
   # reaches into `tests/` at compile time (`#[path]`, `include_bytes!`,
   # `include_str!`) breaks the crate for anyone who unpacks it, and nothing
   # else notices: `cargo package` verifies the library build only. It has
@@ -74,8 +74,12 @@ jobs:
   # ZIP test writer in `tests/common/`. This job builds every target the
   # unpacked crate has (lib, its unit tests, bins, benches) with all features;
   # integration tests are absent there by design and Cargo skips them.
+  #
+  # It also holds the `.crate` to 1 MiB, the size the README and the Release
+  # notes quote. That figure went unchecked from v0.7.3 to v0.7.12, while the
+  # crate grew from 629 KiB to 920 KiB on repository material no consumer reads.
   packaged:
-    name: "Packaged crate (no tests/ dependency)"
+    name: "Packaged crate (builds unpacked, under 1 MiB)"
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -95,11 +99,17 @@ jobs:
         run: |
           set -euo pipefail
           if cargo package --locked --list | grep '^tests/'; then
-            echo "::error::tests/ is in the published crate: the exclude regressed"
+            echo "::error::tests/ is in the published crate: the include list regressed"
             exit 1
           fi
           cargo package --locked --no-verify
           crate=$(ls target/package/anamnesis-*.crate)
+          size=$(stat -c %s "$crate")
+          echo "$(basename "$crate"): $size bytes"
+          if [ "$size" -gt 1048576 ]; then
+            echo "::error::the published crate is $size bytes, over the 1 MiB the README quotes"
+            exit 1
+          fi
           # `-m`: cargo stamps every file in a `.crate` with one fixed 2006
           # mtime, so with the cached target dir a fingerprint from an earlier
           # run would look fresh and the check would silently do nothing.

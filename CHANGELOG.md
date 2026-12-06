@@ -42,6 +42,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   resident index must stay within 64 B/entry on a 50,001-entry archive
   (measured: 41, unchanged since v0.6.7). It replaces the comparison with the
   `zip` crate (337 B/entry), which the test can no longer make.
+- **The published crate ships only what it needs: 588 KiB instead of 920 KiB.**
+  `Cargo.toml`'s `exclude` list became an `include` allowlist: `src/`,
+  `benches/`, the README, CHANGELOG, licences and security policy. The
+  exclude list shipped every file nobody remembered to name, and a third of the
+  crate had become repository material (`ROADMAP.md`, internal plans and issue
+  drafts, CI and scripts). The user docs (FAQ, tutorials, CLI reference) stay on
+  GitHub and in every release's source tarball, and the README now says so.
+  CI fails if the crate passes 1 MiB, the size the README quotes.
 - **`Cargo.toml` drops `package.homepage`**, which repeated `repository`
   and which current `cargo` warns about on every build (the
   `cargo::redundant_homepage` lint). crates.io still links the repository.
