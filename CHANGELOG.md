@@ -66,6 +66,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- **`float8` is no longer a runtime dependency.** It had been in
+  `[dependencies]` since the first release, but its only use is an exhaustive
+  cross-check in the `FP8` tests, so every dependent compiled it for nothing.
+  It is now a dev-dependency. Found by cargo's new `unused_dependencies` lint.
 - **The `zip` dev-dependency** (2.4.2), with the five crates only it pulled
   in (`arbitrary`, `derive_arbitrary`, `displaydoc`, `indexmap`, `hashbrown`
   0.17). Its two roles have passed to the test writer and the reference corpus,

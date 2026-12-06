@@ -142,7 +142,6 @@ tsan = ["parallel"]
 
 [dependencies]
 clap = { version = "4", features = ["derive"], optional = true }
-float8 = "0.7"
 half = "2"
 indicatif = { version = "0.18", optional = true }
 # memmap2 is mandatory: used by the always-on safetensors `parse()` path
@@ -195,6 +194,11 @@ path = "src/bin/tsan_harness.rs"
 required-features = ["tsan"]
 
 [dev-dependencies]
+# Reference implementation for the exhaustive `E4M3` cross-check in
+# `src/remember/fp8.rs`'s tests, its only use. It sat in `[dependencies]` from
+# the first commit until v0.7.12, so every dependent compiled it for nothing;
+# cargo's `unused_dependencies` lint found it.
+float8 = "0.7"
 # Phase 7.7 paired A/B harness behind `benches/ab.rs`: loads two builds and
 # interleaves them sample by sample, so drift cancels. The instrument that
 # decides whether a change is faster (~2 % floor on x86-64).
