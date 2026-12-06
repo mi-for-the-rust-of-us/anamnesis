@@ -5,11 +5,18 @@
 # ============================================================================
 #
 # ARCHITECTURE — the single most important fact about this file. CodSpeed's
-# walltime instrument runs *only* on `codspeed-macro` runners, and those are
-# **Linux aarch64, server-class bare metal** (Ampere/Graviton class). There is
-# no x86-64 option: walltime requires CodSpeed's own hosted macro runners, and
-# self-hosted runners are not supported. So this job cannot measure the
-# architecture this crate is developed and released on.
+# walltime instrument runs *only* on its own hosted macro runners (self-hosted
+# runners are not supported), and `runs-on: codspeed-macro` below selects the
+# Gen 1 one: **Linux aarch64, bare metal, Arm Cortex-A72 at 2.3 GHz**
+# (Graviton1 class). So this job does not measure the architecture this crate
+# is developed and released on.
+#
+# That was a hard limit until 2026-11-28, when CodSpeed added a Gen 2 x86-64
+# macro runner (AMD Ryzen 9 9950X, label
+# `codspeed-macro-x64-ryzen-9950x-ubuntu-24-04`, twice the Gen 1 price per
+# minute). Running this suite there as well, while keeping the aarch64 series,
+# is a question put to CodSpeed and not yet answered; until it is, this job
+# stays aarch64-only.
 #
 # It is worth keeping anyway, because `aarch64` is a first-class target for a
 # GGUF crate: Apple Silicon is one of the most common local-LLM platforms there
@@ -43,8 +50,10 @@
 name: CodSpeed (aarch64 drift watch)
 
 on:
-  # QUOTA, AND WHY THE `paths:` FILTER EXISTS. The organisation's free plan is
+  # QUOTA, AND WHY THE `paths:` FILTER EXISTS. The organisation's free plan was
   # 600 macro-runner minutes a month, about 33 runs of this ~18-minute suite.
+  # (Since 2026-11-28 it is the Hobby plan: $50 of usage credits a month, about
+  # 1,560 Gen 1 minutes, and 3 months of performance history.)
   # Phase 7.7 spent 22 in three days, 16 of them on pushes to `main` that
   # changed only documentation, and CodSpeed disabled the runners for the rest
   # of August 2026. The trigger was commented out from 2026-08-23 until the

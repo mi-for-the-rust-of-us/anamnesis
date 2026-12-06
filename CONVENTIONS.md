@@ -915,7 +915,7 @@ Rules that follow, not suggestions:
    | Instrument | Floor on identical code | Architecture | Turnaround |
    |---|---|---|---|
    | Paired (`benches/ab.rs`, tango) | **~2 %** | x86-64 | ~30 s |
-   | CodSpeed walltime | ~4 % | `aarch64` **only** | ~18 min |
+   | CodSpeed walltime | ~4 % | `aarch64` (the runner `codspeed.yml` uses) | ~18 min |
    | Local criterion, pointwise | **10-23 %** | x86-64 | minutes |
 
    A significance marker means "significant given the sampling", **not** "real".
@@ -931,8 +931,9 @@ Rules that follow, not suggestions:
 8. **The architecture a number came from is part of the number.** Quote it or
    the number is not reportable. This is not pedantry: `AWQ`'s `F16` arithmetic
    scalarises on x86-64 and does not on `aarch64`, and CodSpeed's walltime
-   instrument can only measure the latter while this crate is released from the
-   former. Two architectures can disagree and both be right.
+   instrument, as this repository runs it, measures only the latter while this
+   crate is released from the former (an x86-64 macro runner exists since
+   2026-11-28, but is not wired in). Two architectures can disagree and both be right.
 9. **Measure the site you changed, not a sibling.** Phase 7.7's central finding
    is that this transfer does not hold: `GPTQ` and `AWQ` differ only in one
    scatter, were given the identical change, and answered -9.87 % and +30 %.
