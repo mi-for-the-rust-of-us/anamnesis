@@ -159,6 +159,12 @@ Before tagging a release (`v*`), complete these steps in order:
 
 - `cargo package --list | grep '^tests/'` must print **nothing**. If it does,
   the `exclude` regressed and the crate is about to grow ~8×.
+  CI's `packaged` job (`.github/workflows/ci.yml`) runs this check on every
+  push, and also builds every target of the unpacked crate with all features,
+  which catches code in `src/` or `benches/` that reaches into `tests/` at
+  compile time (`#[path]`, `include_bytes!`). To reproduce it by hand, extract
+  the `.crate` with `tar -xzmf`: without `-m` every file keeps cargo's fixed
+  2006 mtime, and a reused target dir reports a stale pass.
 - `scripts/verify-claims.sh` (or `.ps1`) should pass from a clean checkout.
   That is the path the README points a consumer at for verifying the
   correctness claims, so it needs to work at the tag, not just on your
