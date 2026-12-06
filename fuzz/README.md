@@ -94,8 +94,9 @@ cp tests/fixtures/zip_reference/*.{zip,npz,pth} fuzz/corpus/fuzz_zip/
 
 (The `zip_reference/` archives, Phase 7.12, are a few KiB each and carry the
 layouts real producers write: `ZIP64` extra fields, data descriptors,
-`torch.save`'s alignment, an archive comment. They were added after the
-campaigns recorded below, which seeded `fuzz_zip` without them.)
+`torch.save`'s alignment, an archive comment. The campaigns recorded below
+seeded `fuzz_zip` without them until the Phase 7.12 one, which shows what
+they add.)
 
 (The AlgZoo `.pth` fixtures are small — ideal seeds. The torchvision
 `resnet*/vit_*` fixtures are large and slow the loop; don't seed with them.)
@@ -287,3 +288,23 @@ seed per writer for `fuzz_convert_bytes`). `fuzz_convert_bytes` 0.33 M runs,
 coverage 5305 (up from 5169 above, the fold path), RSS 438 MB;
 `fuzz_gguf_limits` 0.67 M runs, coverage 894, RSS 373 MB. **No crash, no
 timeout, no new artifact.**
+
+**Phase 7.12 campaign (`fuzz_zip` seeded from `zip_reference/`, 2026-12-06)**,
+WSL2 Ubuntu, nightly + `cargo-fuzz` 0.13.1, 180 s, `-rss_limit_mb=2048`, on
+`faa4d1a`. The entry point is unchanged, so CLAUDE.md asked for no campaign;
+this one answers whether the fuzzer had ever started from the layouts real
+producers write. Seeded with only the ten `zip_reference/` archives (the
+`zipfile`, `numpy.savez` and `torch.save` ones; `sweep.bin` is a record file,
+not an archive), a fresh corpus reached **coverage 2608, features 7596** in
+541 k runs (RSS 435 MB). Replaying corpora without mutation (`-runs=0`) on the
+same binary, the existing 634-input local `fuzz_zip` corpus gives coverage
+2216 / features 6004, and that corpus plus the campaign's gives **2686 / 8201**:
+the real-producer seeds reach about 470 edges the earlier campaigns had not. A
+repeat run agreed (543 k runs, coverage 2590, features 7622). **No crash, no
+timeout, no new artifact.**
+
+`-merge=1` does not work from this checkout: libFuzzer passes
+`-artifact_prefix` to its merge subprocesses unquoted, and the repository path
+contains a space, so every attempt fails with `The required directory
+"JACOPIN/..." does not exist` and the merge reports 0 new files whatever the
+input. A symlink does not help, because `cargo fuzz` resolves the real path.
