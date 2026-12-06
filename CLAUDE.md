@@ -98,7 +98,7 @@ Before proposing a perf-claim change, **read [`docs/perf-experiments.md`](docs/p
 Before tagging a release (`v*`), complete these steps in order:
 1. Bump `version` in `Cargo.toml` to match the tag (e.g., `"0.4.0"` for `v0.4.0`)
 2. Run `cargo check` to update `Cargo.lock`
-3. Rename `## [Unreleased]` in `CHANGELOG.md` to `## [X.Y.Z] - YYYY-MM-DD`
+3. Rename `## [Unreleased]` in `CHANGELOG.md` to `## [X.Y.Z] - YYYY-MM-DD`, and rotate the README's "what's new" banner (the quotes under the tagline, as in hypomnesis): a new 🆕 line for this release, the previous 🆕 becomes 🚀, and the oldest of the three drops out. It goes in the bump commit, because crates.io renders the README from the published crate
 4. **Dry-run the publish workflow locally** — runs the same gauntlet `.github/workflows/publish.yml` runs, plus `cargo publish --dry-run`. The dry-run catches packaging issues that the regular CI does not exercise: missing `Cargo.toml` metadata (`license`, `description`, `repository`, `readme`, `keywords`, `categories`), files referenced by `include`/`exclude` that don't exist, the 10 MiB published-tarball cap, or version-already-on-registry conflicts. Every step must succeed before committing the version bump:
    ```powershell
    cargo fmt --check;

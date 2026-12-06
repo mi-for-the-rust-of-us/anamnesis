@@ -4,6 +4,12 @@
 
 **ἀνάμνησις**: *Parse any format, recover any precision.*
 
+> 🆕 **`0.7.12` checks its ZIP reader against the tools that write real model files.** The reader behind `.npz` and `.pth` is now verified against archives written by Python's `zipfile`, `numpy.savez` and `torch.save` (ZIP64 extra fields, data descriptors, `torch.save`'s 64-byte alignment), a 13th suite that [`verify-claims`](#verifying-the-correctness-claims-yourself) runs. The `zip` dev-dependency and its six RustSec advisories are gone, and the published crate shrank from 920 KiB to 600 KiB.
+
+> 🚀 **`0.7.11` reads GGUF `F8_E4M3`.** Upstream's `ggml_type` 43, which not even `inspect` could open before, is parsed and dequantised, with its per-tensor `.scale` folded into the weights, and cross-validated on all 256 codes against ggml's own C. That makes 26 of 26 production quantised `GGUF` types.
+
+> 🚀 **`0.7.10` reads GGUF `NVFP4`, `Q1_0` and `Q2_0`, and NVIDIA `NVFP4` safetensors.** The first `GGUF` block sizes other than 32 and 256 ([#15](https://github.com/mi-for-the-rust-of-us/anamnesis/issues/15)), cross-validated against ggml's own C, plus `TensorRT` Model Optimizer checkpoints with their per-tensor scales folded in.
+
 A framework-agnostic Rust **library and CLI** for tensor-file work: parse
 `.safetensors`, `.gguf`, `.npz`, and PyTorch `.pth`; **dequantize** quantized
 weights back to bit-exact `BF16` (FP8 · GPTQ · AWQ · BitsAndBytes · NVIDIA NVFP4 ·
