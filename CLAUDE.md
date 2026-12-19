@@ -156,6 +156,8 @@ Before tagging a release (`v*`), complete these steps in order:
    published. Release creation runs *after* `publish` on purpose, so a Release
    can never advertise a version whose publish failed.
 
+10. **Update the organization pages if this release changed what they say.** The [profile and roadmap](https://github.com/mi-for-the-rust-of-us/.github) describe each crate by hand: what it does, a figure or two, what it plans next. Versions and MSRVs need nothing: they are crates.io badges. If anything else changed, open a pull request on `.github` once the crate is live. Its drift check (1st and 15th of each month) catches only what a script can see, such as a repository the pages do not name or a miscount.
+
 **Two checks specific to the packaging split**, worth running before the tag:
 
 - `cargo package --list | grep '^tests/'` must print **nothing**. If it does,
