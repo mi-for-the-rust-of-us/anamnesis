@@ -7,7 +7,8 @@
 #   Prints the path of the built binary on its last line.
 #   Needs git, cmake, gcc and g++ (Linux or WSL; it is how the Phase 7.10
 #   fixtures were made, under WSL2 Ubuntu 24.04). Pinned at 37b53fd until
-#   F8_E4M3 (ggml_type 43) needed 1b6935b; every golden was re-checked there.
+#   F8_E4M3 (ggml_type 43) needed 1b6935b, and at 1b6935b until PTQ1_0
+#   (ggml_type 143) needed dc93509; every golden was re-checked at each.
 #
 # The checkout and build live OUTSIDE the repository, in $GGML_REF_DIR
 # (default ~/.cache/anamnesis-ggml-ref), so nothing here is ever packaged.
@@ -17,7 +18,7 @@
 # reference is the portable C exactly as written.
 set -euo pipefail
 
-COMMIT=1b6935b227b9f9aa89deea8016c0e208f547446f
+COMMIT=dc93509adb1c5a5dc9ab4907048b41d4df6f5691
 OUT="${GGML_REF_DIR:-$HOME/.cache/anamnesis-ggml-ref}"
 SRC="$OUT/llama.cpp"
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
