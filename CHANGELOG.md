@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.7.13] - 2026-12-19
 
 ### Added
 
@@ -51,6 +51,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `Cargo.lock`, with `serde_core` and `serde_derive`. The scheduled `deny` job
   had failed on it since 2026-12-15, and on the advisories above since
   2026-12-07.
+- **`rustix` 1.1.4 -> 1.1.6** in `Cargo.lock`, for
+  [RUSTSEC-2026-0486](https://rustsec.org/advisories/RUSTSEC-2026-0486)
+  (informational, unsound: its `xattr` functions mark unwritten bytes as
+  initialised when given a zero-length buffer). It arrives through `tempfile`
+  on Unix only, and anamnesis calls none of those functions; `cargo audit`
+  only warned. Nothing else in the lockfile moves.
 
 ## [0.7.12] - 2026-12-06
 

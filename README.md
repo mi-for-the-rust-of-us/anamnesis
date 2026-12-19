@@ -4,11 +4,11 @@
 
 **ἀνάμνησις**: *Parse any format, recover any precision.*
 
-> 🆕 **`0.7.12` checks its ZIP reader against the tools that write real model files.** The reader behind `.npz` and `.pth` is now verified against archives written by Python's `zipfile`, `numpy.savez` and `torch.save` (ZIP64 extra fields, data descriptors, `torch.save`'s 64-byte alignment), a 13th suite that [`verify-claims`](#verifying-the-correctness-claims-yourself) runs. The `zip` dev-dependency and its six RustSec advisories are gone, and the published crate shrank from 920 KiB to 600 KiB.
+> 🆕 **`0.7.13` reads GGUF `PTQ1_0`.** Upstream's `ggml_type` 143, added to ggml on 2026-12-14, is parsed and dequantised: ternary weights with one `f16` scale per 128, at 1.75 bits per weight. Before, a file holding one such tensor could not even be inspected, and `prism-ml/Ternary-Bonsai-2-27B-gguf` already ships one. It is cross-validated against ggml's own C, at 0 ULP in `BF16` and bit for bit in `F32`, on a real slice of that model, a synthetic one and every byte value. `serde_json` is now required at 1.0.157 or later.
+
+> 🚀 **`0.7.12` checks its ZIP reader against the tools that write real model files.** The reader behind `.npz` and `.pth` is now verified against archives written by Python's `zipfile`, `numpy.savez` and `torch.save` (ZIP64 extra fields, data descriptors, `torch.save`'s 64-byte alignment), a 13th suite that [`verify-claims`](#verifying-the-correctness-claims-yourself) runs. The `zip` dev-dependency and its six RustSec advisories are gone, and the published crate shrank from 920 KiB to 600 KiB.
 
 > 🚀 **`0.7.11` reads GGUF `F8_E4M3`.** Upstream's `ggml_type` 43, which not even `inspect` could open before, is parsed and dequantised, with its per-tensor `.scale` folded into the weights, and cross-validated on all 256 codes against ggml's own C. That makes 26 of 26 production quantised `GGUF` types.
-
-> 🚀 **`0.7.10` reads GGUF `NVFP4`, `Q1_0` and `Q2_0`, and NVIDIA `NVFP4` safetensors.** The first `GGUF` block sizes other than 32 and 256 ([#15](https://github.com/mi-for-the-rust-of-us/anamnesis/issues/15)), cross-validated against ggml's own C, plus `TensorRT` Model Optimizer checkpoints with their per-tensor scales folded in.
 
 A framework-agnostic Rust **library and CLI** for tensor-file work: parse
 `.safetensors`, `.gguf`, `.npz`, and PyTorch `.pth`; **dequantize** quantized
