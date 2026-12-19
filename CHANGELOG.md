@@ -28,19 +28,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 
 - **A floor on `serde_json`: 1.0.157**, in `Cargo.toml` (from `"1"`) and in
-  `Cargo.lock` (from 1.0.151). It fixes
-  [RUSTSEC-2026-0650](https://rustsec.org/advisories/RUSTSEC-2026-0650), a
-  stack overflow when parsing a `serde_json::Value` from untrusted input. That
-  is how anamnesis reads a `BnB` tensor's `quant_state` JSON, which comes from
-  the model file itself, and also an Ollama manifest (`ollama` feature) and
+  `Cargo.lock` (from 1.0.151). It is the first release clear of three
+  advisories:
+  [RUSTSEC-2026-0649](https://rustsec.org/advisories/RUSTSEC-2026-0649) (a
+  `RawValue` deserialized from a `Map` skips JSON validation),
+  [RUSTSEC-2026-0650](https://rustsec.org/advisories/RUSTSEC-2026-0650) (a
+  crafted `RawValue` key overflows the stack while parsing a
+  `serde_json::Value`) and
+  [RUSTSEC-2026-0659](https://rustsec.org/advisories/RUSTSEC-2026-0659)
+  (undefined behaviour when deserializing a map with `bool` keys). None is
+  reachable from anamnesis's own dependency graph: the first two live behind
+  `serde_json`'s `raw_value` feature, which nothing in it enables, and
+  anamnesis deserializes no `bool`-keyed map. But anamnesis does parse JSON
+  from untrusted input into a `Value`: a `BnB` tensor's `quant_state`, which
+  comes from the model file itself, an Ollama manifest (`ollama` feature) and
   the file given to `amn convert --gguf-metadata`
-  (`convert::parse_gguf_metadata_json`). The safetensors header is parsed into
-  a typed struct, which the advisory does not concern. The same release fixes
-  [RUSTSEC-2026-0649](https://rustsec.org/advisories/RUSTSEC-2026-0649) and
-  [RUSTSEC-2026-0659](https://rustsec.org/advisories/RUSTSEC-2026-0659), whose
-  code paths anamnesis does not take. Cargo never reads a dependency's
-  `Cargo.lock`, so only the `Cargo.toml` requirement reaches a crate that
-  depends on anamnesis.
+  (`convert::parse_gguf_metadata_json`). Cargo unifies features, so in a
+  program whose graph enables `raw_value`, those parses would take -0650's
+  path. Cargo never reads a dependency's `Cargo.lock`, so only the
+  `Cargo.toml` requirement reaches such a program.
 - **`serde` 1.0.229, which was yanked, is replaced by 1.0.230** in
   `Cargo.lock`, with `serde_core` and `serde_derive`. The scheduled `deny` job
   had failed on it since 2026-12-15, and on the advisories above since
