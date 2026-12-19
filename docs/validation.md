@@ -1,6 +1,6 @@
 # Validation & tested models
 
-<!-- Last updated: 2026-10-01, anamnesis v0.7.9 + Phase 7.10 (unreleased) -->
+<!-- Last updated: 2026-12-19, anamnesis v0.7.12 + Phase 7.13 (unreleased) -->
 
 The evidence behind anamnesis's correctness, performance, and robustness claims —
 the per-scheme cross-validation tables, the conversion / parsing benchmarks, the
@@ -101,41 +101,45 @@ A preserved `FP8` weight carries a per-tensor scale too: llama.cpp's converter k
 
 `NVFP4` has a second, per-tensor scale stored as a separate `<stem>.scale` tensor, which `remember` and `convert` fold into the weight (and, since Phase 7.11, so does a scaled `F8_E4M3` weight; see below). That fold is cross-validated too: the real slice times its tensor's scale, through `convert_bytes`, matches `gguf-py`'s dequantisation times the same `f32` scale at 0 `ULP`. On the whole `zeta-2.1` model the folded weights track zed-industries' original `BF16` checkpoint with a least-squares scale of 0.995 to 0.998 and a correlation of 0.9955, the gap being 4-bit `E2M1` quantisation itself.
 
-**Since v0.7.3 this is verified at full `f32` width, which it never was before.** Every earlier GGUF cross-validation rounded the reference to `BF16` before comparing, discarding 16 mantissa bits: a kernel could have associated its arithmetic differently from `gguf-py` (`(d·sc)·q` against `d·(sc·q)`, or a contraction on a `d·q - dmin·m` line) and every fixture would still have passed. The fixtures now carry an `f32` golden alongside the `BF16` one, and **all 26 kernels match it exactly, with no tolerance** (`F8_E4M3` apart from the sign of `NaN`, as above) — so the "0 ULP" claim is now against the reference *as the reference computes it*, not merely against the reference rounded to the width anamnesis happened to emit.
+**Phase 7.13 added `PTQ1_0` (`ggml_type` 143, llama.cpp `dc93509`), so 27 of 27 production quantised types are cross-validated.** `TQ1_0`'s base-3 packing in 128-element blocks of 28 bytes, ternary weights with one `f16` scale (1.75 bpw), found by the weekly drift job the day after upstream merged it. `prism-ml/Ternary-Bonsai-2-27B-gguf` already ships one, so the type has three fixtures, each with a job: a slice of that model's `output.weight` (revision `839bd57`, written by Prism's fork before the merge, and every one of its `qs` and `qh` bytes is one a `PTQ1_0` encoder writes, so the file is consistent with the merged layout, not only decodable); a seeded synthetic slice, on which ggml's C quantiser and `gguf-py`'s write the same bytes; and an exhaustive table, every `qs` and `qh` byte value under 15 scales no quantiser writes (`±0`, subnormals, `±1`, `±max`, `±inf`, three `NaN`s), 16 384 elements. All three match ggml's own `dequantize_row_ptq1_0` at 0 `ULP` in `BF16` and bit for bit in `F32`, and `gguf-py` agrees with the C on all three. The tests have teeth: swapping the kernel's two `qs` chunks, emitting the digits byte by byte, or swapping the two `qh` bytes fails all three fixtures, and writing a zero digit as `+0.0` instead of `0 × d` fails only the exhaustive one (on 2 701 elements), which is why it exists. The C harness moved to `dc93509` for this, and every `GGUF` golden that predates it was re-checked there: all 31 re-decoded by the C equal their committed `F32` bit for bit, and a full regeneration reproduced every one it can reach (all but the two `zeta-2.1` ones, whose model is not kept locally) byte for byte.
+
+**Since v0.7.3 this is verified at full `f32` width, which it never was before.** Every earlier GGUF cross-validation rounded the reference to `BF16` before comparing, discarding 16 mantissa bits: a kernel could have associated its arithmetic differently from `gguf-py` (`(d·sc)·q` against `d·(sc·q)`, or a contraction on a `d·q - dmin·m` line) and every fixture would still have passed. The fixtures now carry an `f32` golden alongside the `BF16` one, and **all 27 kernels match it exactly, with no tolerance** (`F8_E4M3` apart from the sign of `NaN`, as above) — so the "0 ULP" claim is now against the reference *as the reference computes it*, not merely against the reference rounded to the width anamnesis happened to emit.
 
 The comparison was shown to have teeth rather than assumed to: **76.5 %** of the 1 441 792 reference values (1 102 549 of them) carry mantissa bits `BF16` cannot represent, and flipping a single mantissa bit in one golden fails exactly one element of 65 536 at 1 `ULP` while the `BF16` comparison stays green. Both goldens come from `gguf-py`; the `BF16` one is never derived by rounding the `f32` one in Rust, which would compare anamnesis against its own arithmetic.
 
 | Kernel | Fixture | anamnesis (µs) | `gguf-py` (µs) | Speedup |
 |---|---|---:|---:|---:|
-| Q4_0 | SmolLM2-135M | 17.9 | 221.8 | 12.4× |
-| Q4_1 | SmolLM2-135M | 19.4 | 230.0 | 11.9× |
-| Q5_0 | TinyLlama-1.1B | 11.0 | 377.7 | 34.3× |
-| Q5_1 | SmolLM2-135M | 18.3 | 376.8 | 20.6× |
-| Q8_0 | SmolLM2-135M | 11.8 | 87.7 | 7.4× |
-| IQ4_NL | SmolLM2-135M | 20.8 | 386.7 | 18.6× |
-| Q2_K | TinyLlama-1.1B | 33.5 | 276.5 | 8.3× |
-| Q3_K | SmolLM2-135M | 19.4 | 401.7 | 20.7× |
-| Q4_K | SmolLM2-135M | 15.8 | 260.8 | 16.5× |
-| Q5_K | SmolLM2-135M | 19.6 | 379.9 | 19.4× |
-| Q6_K | SmolLM2-135M | 10.7 | 328.1 | 30.7× |
-| IQ4_XS | SmolLM2-135M | 23.7 | 485.9 | 20.5× |
-| IQ2_XXS | Mistral-7B-v0.3 | 129.3 | 629.2 | 4.9× |
-| IQ2_XS | Mistral-7B-v0.3 | 146.3 | 645.0 | 4.4× |
-| IQ2_S | Qwen2.5-0.5B | 140.3 | 630.4 | 4.5× |
-| IQ3_XXS | Mistral-7B-v0.3 | 132.3 | 648.2 | 4.9× |
-| IQ3_S | Mistral-7B-v0.3 | 46.9 | 670.3 | 14.3× |
-| IQ1_S | Mistral-7B-v0.3 | 32.8 | 459.4 | 14.0× |
-| IQ1_M | Mistral-7B-v0.3 | 36.9 | 605.4 | 16.4× |
-| TQ1_0 | synthetic | 10.1 | 223.2 | 22.1× |
-| TQ2_0 | synthetic | 8.3 | 181.8 | 21.9× |
-| MXFP4 | synthetic | 14.3 | 403.5 | 28.2× |
-| NVFP4 | zeta-2.1 (real) | 15.7 | 480.6 | 30.6× |
-| NVFP4 | synthetic | 15.7 | 457.9 | 29.2× |
-| Q1_0 | synthetic | 13.7 | 88.5 | 6.5× |
-| Q2_0 | synthetic | 13.7 | 284.8 | 20.8× |
-| F8_E4M3 | Llama-3.2-1B-Instruct-FP8 (real) | 25.7 | 1292.8 | 50.3× |
+| Q4_0 | SmolLM2-135M | 19.3 | 237.7 | 12.3× |
+| Q4_1 | SmolLM2-135M | 21.0 | 245.6 | 11.7× |
+| Q5_0 | TinyLlama-1.1B | 11.7 | 412.2 | 35.2× |
+| Q5_1 | SmolLM2-135M | 19.9 | 414.1 | 20.8× |
+| Q8_0 | SmolLM2-135M | 12.5 | 88.9 | 7.1× |
+| IQ4_NL | SmolLM2-135M | 22.0 | 412.6 | 18.8× |
+| Q2_K | TinyLlama-1.1B | 35.5 | 288.8 | 8.1× |
+| Q3_K | SmolLM2-135M | 21.0 | 431.9 | 20.6× |
+| Q4_K | SmolLM2-135M | 17.2 | 282.0 | 16.4× |
+| Q5_K | SmolLM2-135M | 14.5 | 422.1 | 29.1× |
+| Q6_K | SmolLM2-135M | 11.4 | 380.4 | 33.4× |
+| IQ4_XS | SmolLM2-135M | 25.2 | 514.5 | 20.4× |
+| IQ2_XXS | Mistral-7B-v0.3 | 141.6 | 640.9 | 4.5× |
+| IQ2_XS | Mistral-7B-v0.3 | 156.7 | 659.5 | 4.2× |
+| IQ2_S | Qwen2.5-0.5B | 147.4 | 650.6 | 4.4× |
+| IQ3_XXS | Mistral-7B-v0.3 | 151.1 | 672.2 | 4.4× |
+| IQ3_S | Mistral-7B-v0.3 | 49.7 | 685.2 | 13.8× |
+| IQ1_S | Mistral-7B-v0.3 | 34.9 | 462.4 | 13.2× |
+| IQ1_M | Mistral-7B-v0.3 | 39.5 | 570.8 | 14.5× |
+| TQ1_0 | synthetic | 10.6 | 261.5 | 24.7× |
+| TQ2_0 | synthetic | 8.8 | 205.4 | 23.3× |
+| MXFP4 | synthetic | 15.2 | 429.5 | 28.3× |
+| NVFP4 | zeta-2.1 (real) | 16.6 | 486.1 | 29.3× |
+| NVFP4 | synthetic | 16.6 | 471.5 | 28.4× |
+| Q1_0 | synthetic | 14.6 | 89.0 | 6.1× |
+| Q2_0 | synthetic | 14.5 | 328.9 | 22.7× |
+| F8_E4M3 | Llama-3.2-1B-Instruct-FP8 (real) | 27.4 | 1322.3 | 48.3× |
+| PTQ1_0 | Ternary-Bonsai-2-27B (real) | 10.4 | 501.9 | 48.3× |
+| PTQ1_0 | synthetic | 10.5 | 293.7 | 28.0× |
 
-> **How these were measured (2026-11-07).** Both sides dequantise the same 65,536-element fixture with one protocol: 20 warm-up calls, then 200 timed calls in one process, repeated in five passes per side, alternating; the table gives each side's **best-of-5 median** (the lowest of the five per-pass medians). anamnesis: release build, `target-cpu=native`, `BF16` output (`tests/bench_gguf_table_adhoc.rs`). `gguf-py`: llama.cpp `1b6935b`, `float32` output, which is wider (`tests/fixtures/gguf_reference/time_gguf_py.py`). One after the other on an idle x86-64 Windows machine, RAM at its rated 3200 MT/s:
+> **How these were measured (2026-12-19).** Both sides dequantise the same 65,536-element fixture with one protocol: 20 warm-up calls, then 200 timed calls in one process, repeated in five passes per side, alternating; the table gives each side's **best-of-5 median** (the lowest of the five per-pass medians). anamnesis: release build, `target-cpu=native`, `BF16` output (`tests/bench_gguf_table_adhoc.rs`). `gguf-py`: llama.cpp `dc93509`, NumPy 2.5.5, Python 3.14, `float32` output, which is wider (`tests/fixtures/gguf_reference/time_gguf_py.py`). One after the other on an x86-64 Windows machine (Ryzen 9 5950X, RAM at its rated 3200 MT/s), idle but for desktop applications:
 >
 > ```text
 > $env:RUSTFLAGS = "-C target-cpu=native"
@@ -144,9 +148,11 @@ The comparison was shown to have teeth rather than assumed to: **76.5 %** of the
 > python tests/fixtures/gguf_reference/time_gguf_py.py
 > ```
 >
-> **These replace an older table that could not be reproduced.** Its figures were single cold calls timed inside the cross-validation tests, which run in parallel threads by default, so a kernel could be timed while its neighbours competed for the same cores; several moved by 2× or more against today's numbers in both directions. `Q8_1` and `Q8_K` are internal `llama.cpp` activation quant types, not shipped as model weights, and are covered by unit tests only. The `IQ2_*` and `IQ3_XXS` kernels are the slowest relative to `gguf-py` (4.4× to 4.9×): their pass 1 is a lattice-codebook gather with per-element sign handling, the case the auto-vectoriser cannot remove ([Experiment 10](perf-experiments.md)).
+> **These replace an older table that could not be reproduced.** Its figures were single cold calls timed inside the cross-validation tests, which run in parallel threads by default, so a kernel could be timed while its neighbours competed for the same cores; several moved by 2× or more against today's numbers in both directions. `Q8_1` and `Q8_K` are internal `llama.cpp` activation quant types, not shipped as model weights, and are covered by unit tests only. The `IQ2_*` and `IQ3_XXS` kernels are the slowest relative to `gguf-py` (4.2× to 4.5×): their pass 1 is a lattice-codebook gather with per-element sign handling, the case the auto-vectoriser cannot remove ([Experiment 10](perf-experiments.md)).
 >
 > **Re-measured in full for Phase 7.11 (2026-11-07), not patched.** Adding the `F8_E4M3` row alone would have put two sessions in one table, and today's controls did not reproduce the 2026-10-01 figures (`Q8_0` 11.8 µs against 17.7, `IQ1_M` 36.9 against 27.3 on anamnesis's side). A paired check (`benches/ab.rs`, 10 runs, on the real fixture bytes) put both kernels at or below v0.7.10's time (`IQ1_M` -4.46 %, `Q8_0` -0.45 %), so the drift is the session, not the code. Best-of-5 replaced the single pass because one pass can land in a state where the first few fixtures of the process run about 2× slow (two passes in five on the day), which moved with the code around the loop, not with time or input alignment. `gguf-py` gained `Q1_0` and `Q2_0` dequantisers between `37b53fd` and `1b6935b`, so those rows now have a ratio; both agree with ggml's C. The `F8_E4M3` row is real weights, the per-tensor-scaled `FP8` slice llama.cpp's converter keeps as `F8_E4M3`, timed without the fold.
+>
+> **Re-measured in full again for Phase 7.13 (2026-12-19), for the same reason.** Against 2026-11-07, 26 of the 27 earlier rows were slower on anamnesis's side, by a median of +6.4 %, and `gguf-py`'s rows moved by a median of +5.9 %: two unrelated implementations shifting together is the machine, not the code, and the paired check of Phase 7.13 ([Experiment 22](perf-experiments.md)) found no change of even 1 % on `Q4_K`, `NVFP4`, `Q1_0`, `Q2_0` or `F8_E4M3` against v0.7.12. The exception is `Q5_K`, 26 % faster than its 2026-11-07 figure, whose five passes ranged from 14.5 to 20.9 µs, so the earlier 19.6 µs is within its own spread. The process-start effect described above recurred: `bonsai2_ptq1_0`, now the first fixture of each pass, ran at 39.8 and 41.5 µs in two passes of five and at 10.4 to 10.6 µs in the other three. The two `PTQ1_0` rows take anamnesis the same time on real and synthetic bytes (10.4 and 10.5 µs), while `gguf-py` takes 501.9 µs on the real slice against 293.7 µs on the synthetic one.
 
 > **Limitations (peak heap):** Whole-model dequantisation via `ParsedModel::remember` or `amn remember model.gguf -o out.safetensors` retains every dequantised tensor in heap memory simultaneously until the underlying `safetensors::serialize_to_file` call returns. Peak heap is `O(total_BF16_output_size)` ≈ `2 × n_parameters` bytes — comfortable for **≤7 B** models on a 32 GB system, **tight at 13 B**, **OOMs at 70 B+**. The single-tensor kernel `dequantize_gguf_blocks_to_bf16` is already streaming (O(one block)); the orchestrator-level streaming output path is planned for Phase 10 — see [ROADMAP.md](../ROADMAP.md).
 
@@ -233,7 +239,7 @@ the library anamnesis is cross-validated against:
 > **This is not a like-for-like output, and the numbers should not be quoted without it.**
 > `gguf-py` returns `float32`; anamnesis returns `BF16` — half the bytes, and the narrower type.
 > What is verified is that anamnesis's `BF16` is bit-identical to `gguf-py`'s `float32`
-> **correctly rounded to `BF16`** (0 ULP on every kernel; `gguf-py` implements all of them since llama.cpp `1b6935b`, and `Q1_0` and `Q2_0`, which it lacked at `37b53fd`, also match ggml's own C), so the two agree on the values and
+> **correctly rounded to `BF16`** (0 ULP on every kernel; `gguf-py` implements all of them at llama.cpp `dc93509`, and `Q1_0` and `Q2_0`, which it lacked at `37b53fd`, also match ggml's own C), so the two agree on the values and
 > differ only in delivered width; both do their block arithmetic in `f32` internally. Since that
 > width difference is itself worth ~2× of memory traffic on a bandwidth-bound workload, halving
 > `gguf-py`'s time as a generous correction still leaves ~8.7–14× and ~17–26×. The like-for-like
@@ -307,7 +313,7 @@ The corpus covers layouts the previous oracle, the `zip` crate reading archives 
 
 Three dev-only validation tracks — none affect the published crate (its `include` allowlist leaves `tests/` out, and `benches/` is never built for a dependent). Each is a regression detector that catches drift before it reaches a release:
 
-- **[Criterion runtime benchmarks](../benches/README.md)** — `benches/dequant.rs` covers 12 synthetic-layer-sized kernel groups at `4096 × 11008`: FP8, GPTQ, AWQ, BnB NF4, BnB INT8, GGUF Q4_K and FP8 fine-grained, whose range on the dev machine was **657 Melem/s → 2.01 Gelem/s**, since v0.7.10 GGUF NVFP4, Q1_0, Q2_0 and ModelOpt NVFP4, and since v0.7.11 GGUF F8_E4M3. `benches/parsing.rs` covers header-only parses for all four formats vs an `fs::read` baseline. `benches/convert.rs` (v0.7.2) covers the **whole-model threaded** paths — quantised `GGUF` → safetensors and `FP8` → `BF16` `remember` — each at **1 and 4 threads**, so a dispatch that silently serialises shows up as the two converging. Plus a real-world group on the Ollama-cached `llama3.2:1b` `Q8_0` slice (**3.92 Gelem/s**). Run with `cargo bench --features gptq,awq,bnb,gguf,npz,pth,nvfp4`.
+- **[Criterion runtime benchmarks](../benches/README.md)** — `benches/dequant.rs` covers 13 synthetic-layer-sized kernel groups at `4096 × 11008`: FP8, GPTQ, AWQ, BnB NF4, BnB INT8, GGUF Q4_K and FP8 fine-grained, whose range on the dev machine was **657 Melem/s → 2.01 Gelem/s**, since v0.7.10 GGUF NVFP4, Q1_0, Q2_0 and ModelOpt NVFP4, since v0.7.11 GGUF F8_E4M3, and since v0.7.13 GGUF PTQ1_0. `benches/parsing.rs` covers header-only parses for all four formats vs an `fs::read` baseline. `benches/convert.rs` (v0.7.2) covers the **whole-model threaded** paths — quantised `GGUF` → safetensors and `FP8` → `BF16` `remember` — each at **1 and 4 threads**, so a dispatch that silently serialises shows up as the two converging. Plus a real-world group on the Ollama-cached `llama3.2:1b` `Q8_0` slice (**3.92 Gelem/s**). Run with `cargo bench --features gptq,awq,bnb,gguf,npz,pth,nvfp4`.
 - **[`dhat-rs` peak-heap assertions](../tests/peak_heap_README.md)** — three `#[ignore]`d test binaries that wrap the global allocator and assert observed peak heap stays within the documented ceiling. **Every kernel's observed scratch matches the documented `# Memory` claim to the byte**: GPTQ/AWQ at `3 × out_features × 4`, BnB-DQ at `num_blocks × 4 + block_size × 4`. Run with `cargo test --release --features gptq --test peak_heap_gptq -- --ignored --nocapture` (and similarly for `awq` / `bnb_dq`). The v0.6.7 vendored ZIP reader is pinned by `peak_heap_zip_metadata.rs` at **41 B/entry** under a 64 B/entry bound; the `zip` crate measured **337 B/entry** on the same archive before v0.7.12 removed it (8.07× resident reduction).
 - **[Ollama cross-validation](../tests/cross_validation_ollama.rs)** — bit-exact `Q8_0` dequant against the `gguf-py` reference on a slice extracted from the local Ollama cache's `llama3.2:1b` blob. Result: **0 ULP mismatches**.
 

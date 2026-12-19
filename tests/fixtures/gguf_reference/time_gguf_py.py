@@ -7,15 +7,16 @@ protocol ``tests/bench_gguf_table_adhoc.rs`` applies to anamnesis: 20 warm-up
 calls, then 200 timed calls in one process, min and median reported. Run five
 passes of each, alternating; the table publishes each side's best-of-5 median
 (see the Rust file for why). Run the two one after the other, never together,
-on an idle machine. A type the installed gguf-py does not implement is reported
-as n/a (Q1_0 and Q2_0 before 1b6935b). Only the 65 536-element
-fixtures are timed, the size every table row is measured at; the exhaustive
-F8_E4M3 fixtures are cross-validation inputs, not table rows.
+on an idle machine. A type the installed gguf-py does not implement, or does
+not know, is reported as n/a (Q1_0 and Q2_0 before 1b6935b, PTQ1_0 before
+dc93509). Only the 65 536-element fixtures are timed, the size every table row
+is measured at; the exhaustive F8_E4M3 and PTQ1_0 fixtures are
+cross-validation inputs, not table rows.
 
-Usage (gguf-py pinned to the commit the fixtures were generated with; F8_E4M3
-needs 1b6935b, the first with type 43, and every row of the 2026-11-07 table
+Usage (gguf-py pinned to the commit the fixtures were generated with; PTQ1_0
+needs dc93509, the first with type 143, and every row of the 2026-12-19 table
 was timed there):
-  pip install "git+https://github.com/ggml-org/llama.cpp@1b6935b227b9f9aa89deea8016c0e208f547446f#subdirectory=gguf-py" numpy
+  pip install "git+https://github.com/ggml-org/llama.cpp@dc93509adb1c5a5dc9ab4907048b41d4df6f5691#subdirectory=gguf-py" numpy
   python tests/fixtures/gguf_reference/time_gguf_py.py
 """
 
@@ -39,7 +40,11 @@ for path in sorted(Path(__file__).parent.glob("*.bin")):
     disc, n_elements, raw_len = struct.unpack("<III", data[8:20])
     if n_elements != TABLE_ELEMENTS:
         continue
-    qtype = GGMLQuantizationType(disc)
+    try:
+        qtype = GGMLQuantizationType(disc)
+    except ValueError:
+        print(f"{path.stem}\t{disc}\tn/a\tn/a")
+        continue
     raw = np.frombuffer(data[28 : 28 + raw_len], dtype=np.uint8)
     try:
         for _ in range(WARMUP):
