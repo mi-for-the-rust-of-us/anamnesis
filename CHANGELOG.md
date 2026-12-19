@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`GGUF` `PTQ1_0`** (`ggml_type` 143), parsed and dequantised. Upstream
+  `ggml` added it at llama.cpp `dc93509` (2026-12-14), and until now a `GGUF`
+  holding one `PTQ1_0` tensor was refused while its tensor-info table was
+  read, so not even `inspect` could open it;
+  `prism-ml/Ternary-Bonsai-2-27B-gguf` ships such a file. Ternary weights with
+  one `f16` scale per 128 (1.75 bpw): `TQ1_0`'s base-3 packing, in 28-byte
+  blocks. `GgufType` gains `PTQ1_0`; it is `#[non_exhaustive]`, so this is not
+  a breaking change.
+
 ### Security
 
 - **A floor on `serde_json`: 1.0.157**, in `Cargo.toml` (from `"1"`) and in

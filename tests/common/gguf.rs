@@ -46,6 +46,7 @@ pub fn gguf_type_from_disc(disc: u32) -> GgufType {
         41 => GgufType::Q1_0,
         42 => GgufType::Q2_0,
         43 => GgufType::F8_E4M3,
+        143 => GgufType::PTQ1_0,
         other => panic!("unknown ggml_type discriminant: {other}"),
     }
 }

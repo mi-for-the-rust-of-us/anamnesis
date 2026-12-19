@@ -144,7 +144,7 @@ const READER_BUF_SIZE: usize = 64 * 1024;
 /// ties the two together, and a variant whose index falls outside the bitmap
 /// would panic `inspect` on any file containing it. The
 /// `inspect_index_is_dense_and_in_bounds` test pins the invariant.
-const GGUF_TYPE_COUNT: usize = 36;
+const GGUF_TYPE_COUNT: usize = 37;
 
 // ---------------------------------------------------------------------------
 // GgufType
@@ -154,8 +154,8 @@ const GGUF_TYPE_COUNT: usize = 36;
 ///
 /// The enum is `#[non_exhaustive]` because new `ggml_type` values are added
 /// over time (e.g., the `IQ*` family appeared after the original `K`-quants,
-/// `MXFP4` was added in 2024, and `NVFP4`, `Q1_0`, `Q2_0` and `F8_E4M3`
-/// followed in 2026). The variants track the live entries of `ggml.h`'s `enum ggml_type`:
+/// `MXFP4` was added in 2024, and `NVFP4`, `Q1_0`, `Q2_0`, `F8_E4M3` and
+/// `PTQ1_0` followed in 2026). The variants track the live entries of `ggml.h`'s `enum ggml_type`:
 /// `tests/gguf_type_snapshot.rs` holds the parser to a checked-in snapshot of
 /// that enum (`tests/fixtures/ggml_types.txt`), and the weekly
 /// `ggml-drift.yml` workflow holds the snapshot to upstream `master`.
@@ -246,6 +246,10 @@ pub enum GgufType {
     /// like every other sub-16-bit type, matching how it treats a safetensors
     /// `F8_E4M3` tensor, so [`is_quantized`](Self::is_quantized) returns `true`.
     F8_E4M3,
+    /// 128-element ternary quantisation, values in `{-d, 0, +d}` with one
+    /// `f16` scale per block (`GGML_TYPE_PTQ1_0 = 143`): the base-3 packing
+    /// of [`TQ1_0`](Self::TQ1_0), at a group of 128 rather than 256.
+    PTQ1_0,
 }
 
 impl GgufType {
@@ -291,6 +295,7 @@ impl GgufType {
             Self::Q1_0 => 41,
             Self::Q2_0 => 42,
             Self::F8_E4M3 => 43,
+            Self::PTQ1_0 => 143,
         }
     }
 
@@ -300,8 +305,9 @@ impl GgufType {
     ///
     /// Returns [`AnamnesisError::Unsupported`] if the value does not match
     /// any known `ggml_type`. Reserved or removed discriminants (4, 5, 31–33,
-    /// 36–38) also produce this error, as does everything from 44 upwards
-    /// (44 is upstream's `GGML_TYPE_COUNT` sentinel, not a type).
+    /// 36–38) also produce this error, as do 44–142, which upstream leaves
+    /// unassigned, and everything from 144 upwards (144 is upstream's
+    /// `GGML_TYPE_COUNT` sentinel, not a type).
     pub(crate) fn from_u32(value: u32) -> crate::Result<Self> {
         let ty = match value {
             0 => Self::F32,
@@ -340,6 +346,7 @@ impl GgufType {
             41 => Self::Q1_0,
             42 => Self::Q2_0,
             43 => Self::F8_E4M3,
+            143 => Self::PTQ1_0,
             other => {
                 return Err(AnamnesisError::Unsupported {
                     format: "GGUF".into(),
@@ -354,8 +361,8 @@ impl GgufType {
     ///
     /// Unquantised scalar types and `F8_E4M3` return `1`. Legacy quantised types return
     /// `32`. K-quants and most `IQ*`/`TQ*` types return `256`. `IQ4_NL` and
-    /// `MXFP4` return `32`, `NVFP4` and `Q2_0` return `64`, and `Q1_0`
-    /// returns `128`.
+    /// `MXFP4` return `32`, `NVFP4` and `Q2_0` return `64`, and `Q1_0` and
+    /// `PTQ1_0` return `128`.
     #[must_use]
     pub const fn block_size(self) -> usize {
         match self {
@@ -377,7 +384,7 @@ impl GgufType {
             | Self::IQ4_NL
             | Self::MXFP4 => 32,
             Self::NVFP4 | Self::Q2_0 => 64,
-            Self::Q1_0 => 128,
+            Self::Q1_0 | Self::PTQ1_0 => 128,
             Self::Q2_K
             | Self::Q3_K
             | Self::Q4_K
@@ -411,7 +418,8 @@ impl GgufType {
     /// `IQ*` variants (`IQ1_S` at 50 bytes, `IQ1_M` at 56 bytes), the
     /// two ternary `TQ*` variants (`TQ1_0` at 54 bytes, `TQ2_0` at 66
     /// bytes), the microscaling `MXFP4` variant (17 bytes), `NVFP4`
-    /// (36 bytes), and the low-bit `Q1_0` and `Q2_0` (18 bytes each). The
+    /// (36 bytes), the low-bit `Q1_0` and `Q2_0` (18 bytes each), and the
+    /// 128-element ternary `PTQ1_0` (28 bytes). The
     /// return type is kept as `Option<usize>` for API stability — every
     /// arm currently returns `Some(_)`, so callers can `.unwrap_or(0)`
     /// or unwrap defensively without ever exercising the `None` branch.
@@ -500,6 +508,11 @@ impl GgufType {
             // Q2_0 (64-element block): d (f16, 2 B) + qs (2 bits per
             // element, u8[16], 16 B) = 18 B.
             Self::Q2_0 => Some(18),
+            // PTQ1_0 (128-element block, TQ1_0's packing at group 128):
+            // qs (u8[24], 24 B base-3 packed, 5 ternaries/byte)
+            //      + qh (u8[2], 2 B base-3 packed, 4 ternaries/byte)
+            //      + d (f16, 2 B) = 28 B.
+            Self::PTQ1_0 => Some(28),
         }
     }
 
@@ -563,6 +576,7 @@ impl GgufType {
             Self::Q1_0 => 33,
             Self::Q2_0 => 34,
             Self::F8_E4M3 => 35,
+            Self::PTQ1_0 => 36,
         }
     }
 
@@ -647,6 +661,7 @@ impl fmt::Display for GgufType {
             Self::Q1_0 => "Q1_0",
             Self::Q2_0 => "Q2_0",
             Self::F8_E4M3 => "F8_E4M3",
+            Self::PTQ1_0 => "PTQ1_0",
         };
         f.write_str(s)
     }
@@ -3134,16 +3149,18 @@ mod tests {
     /// are inverse: every accepted discriminant round-trips, and every variant
     /// has one. `to_u32`'s match is exhaustive, so a new variant cannot be
     /// added without a code there; this count catches a missing `from_u32` arm.
+    /// The walk covers `0..=255`, as the snapshot test does: `PTQ1_0` is 143,
+    /// past the `0..64` this walked until Phase 7.13.
     #[test]
     fn ggml_type_tables_round_trip() {
         let mut accepted = 0;
-        for disc in 0..64 {
+        for disc in 0..=255 {
             if let Ok(ty) = GgufType::from_u32(disc) {
                 assert_eq!(ty.to_u32(), disc, "{ty:?}");
                 accepted += 1;
             }
         }
-        assert_eq!(accepted, 36, "one discriminant per `GgufType` variant");
+        assert_eq!(accepted, 37, "one discriminant per `GgufType` variant");
     }
 
     /// `inspect_index` must map the variants onto `0..GGUF_TYPE_COUNT`
@@ -3156,7 +3173,7 @@ mod tests {
     fn inspect_index_is_dense_and_in_bounds() {
         let mut seen = [false; GGUF_TYPE_COUNT];
         let mut variants = 0;
-        for disc in 0..64 {
+        for disc in 0..=255 {
             if let Ok(ty) = GgufType::from_u32(disc) {
                 let idx = ty.inspect_index();
                 assert!(idx < GGUF_TYPE_COUNT, "{ty}: index {idx} out of bounds");
@@ -3843,6 +3860,15 @@ mod tests {
         assert_eq!(GgufType::F8_E4M3.block_size(), 1);
         assert_eq!(GgufType::F8_E4M3.type_size(), Some(1));
         assert_eq!(GgufType::F8_E4M3.byte_size_for_n_elements(7).unwrap(), 7);
+
+        // `PTQ1_0` (llama.cpp `dc93509`): `TQ1_0`'s packing at group 128.
+        assert_eq!(GgufType::PTQ1_0.block_size(), 128);
+        assert_eq!(GgufType::PTQ1_0.type_size(), Some(28));
+        assert_eq!(GgufType::PTQ1_0.byte_size_for_n_elements(256).unwrap(), 56);
+        assert!(matches!(
+            GgufType::PTQ1_0.byte_size_for_n_elements(64),
+            Err(AnamnesisError::Parse { .. })
+        ));
     }
 
     #[test]
@@ -3858,6 +3884,7 @@ mod tests {
         assert!(GgufType::Q2_0.is_quantized());
         // Upstream files it as a scalar; anamnesis widens it like other `FP8`.
         assert!(GgufType::F8_E4M3.is_quantized());
+        assert!(GgufType::PTQ1_0.is_quantized());
     }
 
     #[test]
@@ -3886,6 +3913,7 @@ mod tests {
         assert_eq!(GgufType::Q1_0.to_string(), "Q1_0");
         assert_eq!(GgufType::Q2_0.to_string(), "Q2_0");
         assert_eq!(GgufType::F8_E4M3.to_string(), "F8_E4M3");
+        assert_eq!(GgufType::PTQ1_0.to_string(), "PTQ1_0");
     }
 
     // -----------------------------------------------------------------

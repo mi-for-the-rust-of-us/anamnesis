@@ -15,7 +15,7 @@
 //! - **Legacy block quants** (32-element blocks): `Q4_0`, `Q4_1`, `Q5_0`,
 //!   `Q5_1`, `Q8_0`, `Q8_1`, `IQ4_NL`, `MXFP4`.
 //! - **64-element blocks**: `NVFP4`, `Q2_0`.
-//! - **128-element blocks**: `Q1_0`.
+//! - **128-element blocks**: `Q1_0`, `PTQ1_0`.
 //! - **One-element blocks**, decoded in 256-element runs: `F8_E4M3`.
 //! - **K-quants** (256-element super-blocks): `Q2_K`, `Q3_K`, `Q4_K`,
 //!   `Q5_K`, `Q6_K`, `Q8_K`, `IQ4_XS`, `IQ2_XXS`, `IQ2_XS`, `IQ2_S`,
@@ -23,9 +23,9 @@
 //!
 //! Every block-quantised `GgufType` variant has a dedicated kernel. Phase 4.5
 //! closed the original set with `MXFP4`; Phase 7.10 added `NVFP4`, `Q1_0` and
-//! `Q2_0` after upstream `ggml` introduced them (issue #15), and Phase 7.11
+//! `Q2_0` after upstream `ggml` introduced them (issue #15), Phase 7.11
 //! added `F8_E4M3`, which upstream files as a scalar but anamnesis widens like
-//! every other `FP8` tensor. The dispatcher's
+//! every other `FP8` tensor, and Phase 7.13 added `PTQ1_0`. The dispatcher's
 //! only `Unsupported` path is for the eight scalar types, which are
 //! reinterpret-only and never reach the dequantisation layer. A test-only
 //! exhaustive classification (`kernel_classification`) makes sure a future
@@ -68,8 +68,9 @@
 //!
 //! **Pass 2 is the *only* place the output width appears.** That is why
 //! the 24 kernel bodies that predate v0.7.3 are byte-identical to their
-//! pre-v0.7.3 form, and why the three added in Phase 7.10 and `F8_E4M3` in
-//! Phase 7.11 follow the same shape: all 28 fill an `[f32; QK]` scratch (a
+//! pre-v0.7.3 form, and why the three added in Phase 7.10, `F8_E4M3` in
+//! Phase 7.11 and `PTQ1_0` in Phase 7.13 follow the same shape: all 29 fill an
+//! `[f32; QK]` scratch (a
 //! 256-element run for `F8_E4M3`) and never name an output type. Only their
 //! signatures thread `E` through.
 //!
@@ -106,7 +107,7 @@ const QK_SMALL: usize = 32;
 /// `IQ2_*` / `IQ3_*` / `IQ1_*` / `TQ*` type).
 const QK_K: usize = 256;
 
-/// Powers of 3 used for the base-3 packing trick in `TQ1_0`.
+/// Powers of 3 used for the base-3 packing trick in `TQ1_0` and `PTQ1_0`.
 ///
 /// After `byte * POW3_TQ1_0[n]` (wrapping `u8` arithmetic), the n-th
 /// ternary digit of the byte's encoded value lives in the high bits and
@@ -145,6 +146,9 @@ const QK1_0: usize = 128;
 
 /// Element count per `Q2_0` block (`QK2_0` in `ggml-common.h`).
 const QK2_0: usize = 64;
+
+/// Element count per `PTQ1_0` block (`QK_PTQ1_0` in `ggml-common.h`).
+const QK_PTQ1_0: usize = 128;
 
 /// Elements per sink call for `F8_E4M3`, whose block is a single element.
 /// 256 matches the K-quant super-block, so a sink buffer sized for the largest
@@ -484,7 +488,7 @@ where
 
 /// Outer-loop runner for the block sizes [`run_legacy_kernel`] and
 /// [`run_super_kernel`] do not cover: 64 elements (`NVFP4`, `Q2_0`) and 128
-/// (`Q1_0`).
+/// (`Q1_0`, `PTQ1_0`).
 ///
 /// The same shape as the other two, with the block size a const parameter.
 /// The output buffer is an array of `QK` per-element slots at the widest
@@ -578,6 +582,7 @@ where
         GgufType::Q1_0 => dequant_q1_0::<E, _>(data, sink),
         GgufType::Q2_0 => dequant_q2_0::<E, _>(data, sink),
         GgufType::F8_E4M3 => dequant_f8_e4m3::<E, _>(data, sink),
+        GgufType::PTQ1_0 => dequant_ptq1_0::<E, _>(data, sink),
         _ => Err(AnamnesisError::Unsupported {
             format: "GGUF".into(),
             detail: format!(
@@ -1648,7 +1653,8 @@ fn write_delta_grid(scratch: &mut [f32], y_off: usize, dl: f32, grid: [i8; 8], d
 ///
 /// The decoded ternary digit is then biased by `-1` (yielding `{-1, 0,
 /// +1}`) and scaled by `d`. Used by [`dequant_tq1_0`] in three call
-/// sites (qs main loop, qs tail loop, qh loop).
+/// sites (qs main loop, qs tail loop, qh loop), and by [`dequant_ptq1_0`]
+/// through [`decode_pow3_rows`].
 #[inline]
 #[allow(
     clippy::as_conversions,
@@ -2222,6 +2228,67 @@ where
             }
         }
     })
+}
+
+/// `PTQ1_0` kernel, 28-byte blocks: `qs[24]: u8` (base-3-packed ternaries, 5
+/// per byte) + `qh[2]: u8` (base-3-packed, 4 per byte) + `d: f16`.
+///
+/// The packing of [`dequant_tq1_0`] at a group of 128 rather than 256 (1.75
+/// bpw), values in `{-d, 0, +d}`, each digit decoded by the same
+/// [`decode_pow3_ternary`]. Only the chunking differs, and the output order
+/// depends on it. `qs` is 24 bytes, which `TQ1_0`'s 32-then-16-byte chunks
+/// cannot cover, so `ggml` walks it in a chunk of 16 bytes and then one of 8
+/// (its `ptq1_0_stages` are `{32, 16, 8}`, and the 32 stage takes no bytes).
+/// Each chunk emits digit `n` of all its bytes before digit `n + 1`:
+/// - first `qs` chunk:  n ∈ 0..5, m ∈ 0..16 → 80 outputs
+/// - second `qs` chunk: n ∈ 0..5, m ∈ 0..8  → 40 outputs
+/// - `qh`:              n ∈ 0..4, h ∈ 0..2  →  8 outputs
+///
+/// Ported from `ggml-quants.c::dequantize_row_ptq1_0` (llama.cpp `dc93509`).
+//
+// `#[inline(never)]` is a measured precaution, as on `dequant_f8_e4m3`, not
+// a measured fix. Inlined into `dispatch_streaming`, this kernel left every
+// other kernel's source unchanged and moved `gguf_q2_0_bf16` and
+// `gguf_f8_e4m3_bf16` by +0.46 % and +1.00 % (medians of 10 paired runs on a
+// quiet machine, tango, x86-64, against `0cf931c`; each slower in 9 of 10,
+// the untouched `fp8_tensor_bf16` control in 7). That is under the
+// harness's ~2 % floor. Out of line they read +0.34 % and +0.11 % (7 and 6
+// of 10), identical code +0.04 % on both, and this kernel's own arms do not
+// move (-0.08 % / -0.54 % / -0.43 %, 0/10 flagged). The call happens once
+// per tensor. `docs/perf-experiments.md` Experiment 22.
+#[allow(clippy::indexing_slicing)]
+#[inline(never)]
+fn dequant_ptq1_0<E, F>(data: &[u8], sink: F) -> crate::Result<()>
+where
+    E: OutputElement,
+    F: FnMut(&[u8]) -> crate::Result<()>,
+{
+    run_block_kernel::<E, _, _, QK_PTQ1_0>(data, 28, sink, |in_block, scratch| {
+        // INDEX: `chunks_exact(28)` gives 28 bytes: qs [0..24] (chunks
+        // [0..16] and [16..24]), qh [24..26], d [26..28].
+        let d = read_f16_bytes([in_block[26], in_block[27]]);
+        // 80 + 40 + 8 = 128 = QK_PTQ1_0 outputs, in the order above.
+        let (out_qs_a, rest) = scratch.split_at_mut(80);
+        let (out_qs_b, out_qh) = rest.split_at_mut(40);
+        decode_pow3_rows(&in_block[0..16], out_qs_a, d);
+        decode_pow3_rows(&in_block[16..24], out_qs_b, d);
+        decode_pow3_rows(&in_block[24..26], out_qh, d);
+    })
+}
+
+/// Decodes `packed` digit by digit into `out`, as [`dequant_ptq1_0`] needs:
+/// row `n` of `out` (`packed.len()` elements) is digit `n` of every byte.
+///
+/// `out` holds as many rows as the bytes have digits (5 for a `qs` chunk, 4
+/// for `qh`), and zipping the rows with [`POW3_TQ1_0`] stops there. Branch-free
+/// and index-free; `packed` is never empty.
+#[inline]
+fn decode_pow3_rows(packed: &[u8], out: &mut [f32], d: f32) {
+    for (&pow3_n, row) in POW3_TQ1_0.iter().zip(out.chunks_exact_mut(packed.len())) {
+        for (y, &byte) in row.iter_mut().zip(packed) {
+            *y = decode_pow3_ternary(byte, pow3_n, d);
+        }
+    }
 }
 
 /// `TQ2_0` kernel — 66-byte super-blocks: `qs[64]: u8` (4 ternaries per
@@ -3908,6 +3975,7 @@ mod tests {
             (GgufType::NVFP4, 64),
             (GgufType::Q1_0, 128),
             (GgufType::Q2_0, 64),
+            (GgufType::PTQ1_0, 128),
         ] {
             let err = dequantize_gguf_to_bf16(&[], dtype, block).unwrap_err();
             assert!(
@@ -3920,6 +3988,57 @@ mod tests {
                 "{dtype}: {err:?}"
             );
         }
+    }
+
+    // -----------------------------------------------------------------
+    // PTQ1_0 (Phase 7.13)
+    // -----------------------------------------------------------------
+
+    #[test]
+    fn ptq1_0_all_zero_block() {
+        // Every digit of a zero byte is 0, which decodes to `(0 - 1) × d`;
+        // with `d = +0.0` that is `-0.0` everywhere.
+        let block = [0u8; 28];
+        let out = f32_words(&dequantize_gguf::<F32Out>(&block, GgufType::PTQ1_0, 128).unwrap());
+        assert_eq!(out.len(), 128);
+        assert!(out.iter().all(|v| v.to_bits() == (-0.0_f32).to_bits()));
+    }
+
+    /// The output order: both `qs` chunks emit digit `n` of all their bytes
+    /// before digit `n + 1`, then `qh` does the same.
+    ///
+    /// 187 is the encoding of the digits `(2, 0, 1, 2, 0)` (most significant
+    /// first): `q = 2·81 + 0·27 + 1·9 + 2·3 + 0 = 177`, stored as
+    /// `⌈177 · 256 / 243⌉ = 187` by `quantize_row_ptq1_0_ref`. A `qh` byte holds
+    /// four digits shifted up one place, so `(2, 0, 1, 2)` is also 187. Every
+    /// other byte is 0, whose digits are all 0, so with `d = 2` every other
+    /// output is `(0 - 1) × 2 = -2`.
+    #[test]
+    fn ptq1_0_output_order_follows_the_chunks() {
+        let mut block = [0u8; 28];
+        block[0] = 187; // first qs chunk, m = 0  → outputs 0, 16, 32, 48, 64
+        block[16] = 187; // second qs chunk, m = 0 → outputs 80, 88, 96, 104, 112
+        block[25] = 187; // qh, h = 1              → outputs 121, 123, 125, 127
+        block[26..28].copy_from_slice(&f16_bytes(2.0));
+        let out = f32_words(&dequantize_gguf::<F32Out>(&block, GgufType::PTQ1_0, 128).unwrap());
+
+        let mut expected = [-2.0_f32; 128];
+        for (i, v) in [0, 16, 32, 48, 64]
+            .into_iter()
+            .zip([2.0, -2.0, 0.0, 2.0, -2.0])
+        {
+            expected[i] = v;
+        }
+        for (i, v) in [80, 88, 96, 104, 112]
+            .into_iter()
+            .zip([2.0, -2.0, 0.0, 2.0, -2.0])
+        {
+            expected[i] = v;
+        }
+        for (i, v) in [121, 123, 125, 127].into_iter().zip([2.0, -2.0, 0.0, 2.0]) {
+            expected[i] = v;
+        }
+        assert_eq!(out, expected);
     }
 
     /// Whether `dtype` has a dequantisation kernel (`true`) or is a scalar
@@ -3959,7 +4078,8 @@ mod tests {
             | GgufType::NVFP4
             | GgufType::Q1_0
             | GgufType::Q2_0
-            | GgufType::F8_E4M3 => true,
+            | GgufType::F8_E4M3
+            | GgufType::PTQ1_0 => true,
             GgufType::F32
             | GgufType::F16
             | GgufType::BF16
@@ -3983,7 +4103,8 @@ mod tests {
             dequantize_gguf::<E>(&data, dtype, block)
         }
         let mut kernels = 0;
-        for disc in 0..64 {
+        // `0..=255`, not `0..64`: `PTQ1_0` is discriminant 143.
+        for disc in 0..=255 {
             let Ok(dtype) = GgufType::from_u32(disc) else {
                 continue;
             };
@@ -4010,7 +4131,7 @@ mod tests {
                 );
             }
         }
-        assert_eq!(kernels, 28, "one kernel per block-quantised type");
+        assert_eq!(kernels, 29, "one kernel per block-quantised type");
     }
 
     /// The scalar types reach the dispatcher's wildcard arm and are refused
@@ -4037,7 +4158,8 @@ mod tests {
     /// under `F32`, so it is asserted per output type rather than documented
     /// and hoped for. `Q8_0` is a 32-element legacy block (34 B in), `Q4_K` a
     /// 256-element super-block (144 B in), and since Phase 7.10 `NVFP4` /
-    /// `Q2_0` are 64-element blocks and `Q1_0` a 128-element one. `F8_E4M3`
+    /// `Q2_0` are 64-element blocks and `Q1_0` a 128-element one, as is
+    /// `PTQ1_0` since Phase 7.13. `F8_E4M3`
     /// (one-element blocks) arrives in runs of 256 with a shorter last run.
     #[test]
     fn streaming_block_length_tracks_the_output_type() {
@@ -4075,9 +4197,11 @@ mod tests {
             assert_eq!(observed::<F32Out>(dtype, type_size, 128), vec![256, 256]);
         }
         // 128-element blocks: 256 B at 2-byte output, 512 B at F32.
-        assert_eq!(observed::<Bf16Out>(GgufType::Q1_0, 18, 256), vec![256, 256]);
-        assert_eq!(observed::<F16Out>(GgufType::Q1_0, 18, 256), vec![256, 256]);
-        assert_eq!(observed::<F32Out>(GgufType::Q1_0, 18, 256), vec![512, 512]);
+        for (dtype, type_size) in [(GgufType::Q1_0, 18), (GgufType::PTQ1_0, 28)] {
+            assert_eq!(observed::<Bf16Out>(dtype, type_size, 256), vec![256, 256]);
+            assert_eq!(observed::<F16Out>(dtype, type_size, 256), vec![256, 256]);
+            assert_eq!(observed::<F32Out>(dtype, type_size, 256), vec![512, 512]);
+        }
 
         // `F8_E4M3`: one-element blocks in runs of 256, the last run shorter.
         // 600 = 2 × 256 + 88; an exact multiple has no empty trailing call, and
