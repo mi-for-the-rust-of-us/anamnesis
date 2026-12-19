@@ -5,6 +5,29 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Security
+
+- **A floor on `serde_json`: 1.0.157**, in `Cargo.toml` (from `"1"`) and in
+  `Cargo.lock` (from 1.0.151). It fixes
+  [RUSTSEC-2026-0650](https://rustsec.org/advisories/RUSTSEC-2026-0650), a
+  stack overflow when parsing a `serde_json::Value` from untrusted input. That
+  is how anamnesis reads a `BnB` tensor's `quant_state` JSON, which comes from
+  the model file itself, and also an Ollama manifest (`ollama` feature) and
+  the file given to `amn convert --gguf-metadata`
+  (`convert::parse_gguf_metadata_json`). The safetensors header is parsed into
+  a typed struct, which the advisory does not concern. The same release fixes
+  [RUSTSEC-2026-0649](https://rustsec.org/advisories/RUSTSEC-2026-0649) and
+  [RUSTSEC-2026-0659](https://rustsec.org/advisories/RUSTSEC-2026-0659), whose
+  code paths anamnesis does not take. Cargo never reads a dependency's
+  `Cargo.lock`, so only the `Cargo.toml` requirement reaches a crate that
+  depends on anamnesis.
+- **`serde` 1.0.229, which was yanked, is replaced by 1.0.230** in
+  `Cargo.lock`, with `serde_core` and `serde_derive`. The scheduled `deny` job
+  had failed on it since 2026-12-15, and on the advisories above since
+  2026-12-07.
+
 ## [0.7.12] - 2026-12-06
 
 ### Added
