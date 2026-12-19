@@ -46,6 +46,7 @@ A living list of the questions we and our early users have actually run into. If
   - [Which feature flags do I need?](#which-feature-flags-do-i-need)
 - [Formats and inspection](#formats-and-inspection)
   - [Which file formats can anamnesis read?](#which-file-formats-can-anamnesis-read)
+  - [Why is my `.gguf` refused with "unknown ggml_type discriminant"?](#why-is-my-gguf-refused-with-unknown-ggml_type-discriminant)
   - [What's the difference between `parse` and `inspect`?](#whats-the-difference-between-parse-and-inspect)
   - [How do I inspect an Ollama model without hunting for the blob path?](#how-do-i-inspect-an-ollama-model-without-hunting-for-the-blob-path)
   - [Can anamnesis read an `.npz` saved from a transposed array?](#can-anamnesis-read-an-npz-saved-from-a-transposed-array)
@@ -113,6 +114,10 @@ The Minimum Rust Version (MSRV) is **1.88**. The library itself (no CLI) is a no
 ### Which file formats can anamnesis read?
 
 `.safetensors` (including FP8 / GPTQ / AWQ / BitsAndBytes-quantized), `.gguf`, `.npz` (NumPy archives), and PyTorch `.pth` / `.pt` (via a minimal, allowlisted pickle VM). A `.bin` file is probed for ZIP/GGUF magic so PyTorch, GGUF, and safetensors payloads are distinguished automatically; you do not pass a format flag.
+
+### Why is my `.gguf` refused with "unknown ggml_type discriminant"?
+
+Because a tensor in it uses a quantisation type upstream `ggml` does not define, and anamnesis reads exactly upstream's `enum ggml_type` rather than guess at bytes it cannot check, so you get ``unsupported format `GGUF`: unknown ggml_type discriminant 142`` instead of wrong weights. The usual source is a fork: Prism's `PQ2_0` (142) ships in `prism-ml/Ternary-Bonsai-2-27B-gguf` next to a `PTQ1_0` file, but only `PTQ1_0` was merged upstream, so only that one is read (since v0.7.13). When upstream does add a type, a weekly CI job compares its enum with anamnesis's and reports the new entry, which is how `PTQ1_0` was found a day after its merge.
 
 ### What's the difference between `parse` and `inspect`?
 

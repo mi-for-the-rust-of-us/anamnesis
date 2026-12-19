@@ -86,13 +86,14 @@
 //!
 //! # Coverage, and how to extend it
 //!
-//! All twelve synthetic-layer dequant families `dequant.rs` covers, at all
-//! three [`OutputElement`](anamnesis::OutputElement) widths: **36 arms**. The
+//! All thirteen synthetic-layer dequant families `dequant.rs` covers, at all
+//! three [`OutputElement`](anamnesis::OutputElement) widths: **39 arms**. The
 //! four Phase 7.10 families (`GGUF` `NVFP4`, `Q1_0`, `Q2_0` and `ModelOpt`
 //! `NVFP4`) are what pulls `nvfp4` into the required features: a baseline
 //! exported before v0.7.10 has none of their arms, so compare those only
 //! against a baseline that does. Likewise `GGUF` `F8_E4M3` (Phase 7.11) has
-//! no arm in a baseline exported before v0.7.11.
+//! no arm in a baseline exported before v0.7.11, nor `GGUF` `PTQ1_0`
+//! (Phase 7.13) in one exported before v0.7.13.
 //!
 //! The `AWQ` / `GPTQ` pairing is the load-bearing one. Those two kernels are
 //! structurally identical apart from `AWQ`'s `AWQ_ORDER` scatter, they received
@@ -106,7 +107,7 @@
 //!
 //! # Running a subset
 //!
-//! A full pass is ~36 arms. When iterating on one kernel, filter — but **keep at
+//! A full pass is ~39 arms. When iterating on one kernel, filter — but **keep at
 //! least one untouched family in the filter as a control**:
 //!
 //! ```text
@@ -269,6 +270,13 @@ fn gguf_q2_0_fixture() -> Vec<u8> {
     synth_bytes((LAYER_ROWS * LAYER_COLS / 64) * 18)
 }
 
+/// `GGUF` `PTQ1_0` raw blocks: 128 elements per 28-byte block. The quantiser
+/// writes only 243 of the 256 byte values, but the kernel reads any byte like
+/// the others, so synthetic bytes are a valid tensor.
+fn gguf_ptq1_0_fixture() -> Vec<u8> {
+    synth_bytes((LAYER_ROWS * LAYER_COLS / 128) * 28)
+}
+
 /// `ModelOpt` `NVFP4` packed weight (two values per byte) and one `F8_E4M3`
 /// block scale per 16 values. The `F32` global scale is [`NVFP4_GLOBAL`].
 fn nvfp4_modelopt_fixture() -> (Vec<u8>, Vec<u8>) {
@@ -310,6 +318,8 @@ fn dequant_benchmarks() -> impl IntoBenchmarks {
     // `GGUF` `F8_E4M3`: one byte per element, so any bytes are a valid tensor.
     let f8 = synth_bytes(LAYER_ROWS * LAYER_COLS);
     let (f8a, f8b, f8c) = (f8.clone(), f8.clone(), f8);
+    let pt = gguf_ptq1_0_fixture();
+    let (pt1, pt2, pt3) = (pt.clone(), pt.clone(), pt);
     let mo = nvfp4_modelopt_fixture();
     let (mo1, mo2, mo3) = (mo.clone(), mo.clone(), mo);
 
@@ -764,6 +774,45 @@ fn dequant_benchmarks() -> impl IntoBenchmarks {
                         LAYER_ROWS * LAYER_COLS,
                     )
                     .expect("gguf f8_e4m3 f16"),
+                )
+            })
+        }),
+        benchmark_fn("gguf_ptq1_0_bf16", move |b| {
+            let r = pt1.clone();
+            b.iter(move || {
+                black_box(
+                    dequantize_gguf_to_bf16(
+                        black_box(&r),
+                        GgufType::PTQ1_0,
+                        LAYER_ROWS * LAYER_COLS,
+                    )
+                    .expect("gguf ptq1_0"),
+                )
+            })
+        }),
+        benchmark_fn("gguf_ptq1_0_f32", move |b| {
+            let r = pt2.clone();
+            b.iter(move || {
+                black_box(
+                    dequantize_gguf::<F32Out>(
+                        black_box(&r),
+                        GgufType::PTQ1_0,
+                        LAYER_ROWS * LAYER_COLS,
+                    )
+                    .expect("gguf ptq1_0 f32"),
+                )
+            })
+        }),
+        benchmark_fn("gguf_ptq1_0_f16", move |b| {
+            let r = pt3.clone();
+            b.iter(move || {
+                black_box(
+                    dequantize_gguf::<F16Out>(
+                        black_box(&r),
+                        GgufType::PTQ1_0,
+                        LAYER_ROWS * LAYER_COLS,
+                    )
+                    .expect("gguf ptq1_0 f16"),
                 )
             })
         }),

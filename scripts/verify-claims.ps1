@@ -46,7 +46,7 @@ $suites = @(
     @{ Target = "cross_validation_bnb";         What = "BitsAndBytes NF4 / FP4 / INT8, BF16 + F32";                    Oracle = "bitsandbytes dequantize_4bit" }
     @{ Target = "cross_validation_bnb_encode";  What = "BitsAndBytes NF4 + INT8 encode (byte-exact on disk)"; Oracle = "bitsandbytes on-disk bytes" }
     @{ Target = "cross_validation_nvfp4";       What = "NVIDIA ModelOpt NVFP4 safetensors, BF16 + F32"; Oracle = "modelopt NVFP4QTensor.dequantize" }
-    @{ Target = "cross_validation_gguf";        What = "all 26 production GGUF quantised kernels (incl. F8_E4M3) + the NVFP4 and F8_E4M3 scale folds, BF16 + F32"; Oracle = "gguf-py and ggml's own C (ggml-quants.c)" }
+    @{ Target = "cross_validation_gguf";        What = "all 27 production GGUF quantised kernels (incl. F8_E4M3 and PTQ1_0) + the NVFP4 and F8_E4M3 scale folds, BF16 + F32"; Oracle = "gguf-py and ggml's own C (ggml-quants.c)" }
     @{ Target = "cross_validation_ollama";      What = "GGUF Q8_0 from a real Ollama blob";                Oracle = "gguf-py" }
     @{ Target = "cross_validation_npz";         What = "NPZ / NPY parsing";                                Oracle = "NumPy" }
     @{ Target = "cross_validation_pth";         What = "PyTorch .pth (pickle + tensor recovery)";          Oracle = "torch.load" }
@@ -105,7 +105,7 @@ What this proves, and what it does not
 
 PROVES: anamnesis's dequantisation output matches goldens committed to this
 repository, byte for byte. Since v0.7.4 that includes a full-width F32
-comparison with no tolerance at all for *every* dequantising family: all 26
+comparison with no tolerance at all for *every* dequantising family: all 27
 GGUF kernels, plus FP8, GPTQ, AWQ, BitsAndBytes and NVIDIA NVFP4. That matters because a
 BF16 comparison discards 16 mantissa bits, and it is what caught a 1-ULP
 defect in the BnB INT8 kernel that five releases of BF16 testing had passed.
@@ -123,17 +123,18 @@ per suite), but this run does not re-derive them.
 
 To re-derive the GGUF goldens from the references, which is the stronger
 check, regenerate the fixtures and confirm git sees no change (gguf-py
-pinned to llama.cpp 1b6935b: the PyPI release, 0.19.0, predates Q2_0 and
-F8_E4M3):
+pinned to llama.cpp dc93509: the PyPI release, 0.19.0, predates Q2_0,
+F8_E4M3 and PTQ1_0):
 
-  pip install "git+https://github.com/ggml-org/llama.cpp@1b6935b227b9f9aa89deea8016c0e208f547446f#subdirectory=gguf-py" numpy
+  pip install "git+https://github.com/ggml-org/llama.cpp@dc93509adb1c5a5dc9ab4907048b41d4df6f5691#subdirectory=gguf-py" numpy
   python tests/fixtures/gguf_reference/generate_gguf.py
   git status tests/fixtures/gguf_reference
 
-With nothing else installed that re-derives the synthetic TQ1_0, TQ2_0 and
-MXFP4 fixtures. The real-model ones need their source models in
+With nothing else installed that re-derives the synthetic TQ1_0, TQ2_0,
+MXFP4 and PTQ1_0 fixtures. The real-model ones need their source models in
 tests/fixtures/gguf_reference/models/ (the script prints a download command
-for each), and the NVFP4, Q1_0, Q2_0 and F8_E4M3 ones need ggml's C harness
+for each), and the NVFP4, Q1_0, Q2_0, F8_E4M3 and exhaustive PTQ1_0 ones
+need ggml's C harness
 (tests/fixtures/gguf_reference/ggml_ref/build.sh, Linux or WSL), which then
 checks every golden written, bit for bit. The other families' generators
 need their respective libraries (torch, bitsandbytes, autoawq, gptqmodel)

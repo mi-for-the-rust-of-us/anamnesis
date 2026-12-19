@@ -42,6 +42,9 @@ Models (download via ``hf-fm download-file --flat --output-dir models/``):
   distaste447/zeta-2.1-NVFP-GGUF at revision 3cb915940e83fede1fb4e961df81d901acd71773
     (zeta-2.1-NVFP4.gguf, 5.18 GiB): NVFP4, and its per-tensor `.scale` for the
     folded fixture (Phase 7.10, issue #15). Pass `--revision` to hf-fm.
+  prism-ml/Ternary-Bonsai-2-27B-gguf at revision 839bd57023c1558945afea70a74fa83c054f35f9
+    (Ternary-Bonsai-2-27B-PTQ1_0.gguf, 5.54 GiB): PTQ1_0 (Phase 7.13). Pass
+    `--revision` to hf-fm.
 
 ggml's C reference (Phase 7.10). `gguf-py` has no quantiser for NVFP4, Q1_0 or
 Q2_0, and had no dequantiser for Q1_0 or Q2_0 at 37b53fd (it has since 1b6935b,
@@ -49,13 +52,14 @@ and must then agree with the C), so those fixtures come from ggml's own
 C (`quantize_row_*_ref` / `dequantize_row_*`), through the small `ggml_ref/`
 harness built by `ggml_ref/build.sh` at a pinned llama.cpp commit (`1b6935b`
 since F8_E4M3, which takes every one of its 256 codes through
-`dequantize_row_f8_e4m3`; it was `37b53fd` before). When that
+`dequantize_row_f8_e4m3`, and `dc93509` since PTQ1_0; it was `37b53fd`
+before). When that
 binary is present, EVERY fixture is also checked against it: the `gguf-py`
 golden must equal ggml's C dequantisation of the same bytes, bit for bit, or the
 generator stops. Set `GGML_REF` to the binary if it is not at the default path.
 
 Usage:
-  pip install "git+https://github.com/ggml-org/llama.cpp@1b6935b227b9f9aa89deea8016c0e208f547446f#subdirectory=gguf-py" numpy
+  pip install "git+https://github.com/ggml-org/llama.cpp@dc93509adb1c5a5dc9ab4907048b41d4df6f5691#subdirectory=gguf-py" numpy
   tests/fixtures/gguf_reference/ggml_ref/build.sh      # Linux / WSL
   python generate_gguf.py                  # every fixture
   python generate_gguf.py --only a,b       # only the named fixtures
@@ -172,6 +176,13 @@ FIXTURES = [
     # The real file from the issue. gguf-py dequantises NVFP4, so the golden
     # is its own; the C reference must agree (checked below).
     ("zeta21_nvfp4", "zeta-2.1-NVFP4.gguf", GGMLQuantizationType.NVFP4),
+    # ---- PTQ1_0 (Phase 7.13, ggml_type 143, llama.cpp dc93509) ----
+    # gguf-py quantises PTQ1_0, so the seeded tensor takes the synthetic
+    # path, and ggml's C quantiser must write the same bytes. The real slice
+    # comes from Prism's Ternary-Bonsai-2-27B, whose bytes must all be ones
+    # an encoder of this layout writes.
+    ("synthetic_ptq1_0", None, GGMLQuantizationType.PTQ1_0),
+    ("bonsai2_ptq1_0", "Ternary-Bonsai-2-27B-PTQ1_0.gguf", GGMLQuantizationType.PTQ1_0),
     # Q8_1, Q8_K: not shipped by any real model — unit tests cover these
 ]
 
@@ -197,6 +208,15 @@ FOLDED_FIXTURES = [
 # tail. Golden = ggml's C; gguf-py's dequantisation must agree.
 EXHAUSTIVE_FIXTURES = [
     ("exhaustive_f8_e4m3", GGMLQuantizationType.F8_E4M3, 4 * 256 + 37),
+]
+
+# PTQ1_0 bytes beyond what any quantiser writes (Phase 7.13): every `qs` and
+# `qh` byte value, under scales that include +-0, subnormals, +-max, +-inf and
+# NaNs. A kernel that skipped the multiply for a zero digit, or reached the
+# digits by any other route than ggml's, would differ here and nowhere in a
+# quantiser's output. Golden = ggml's C; gguf-py must agree bit for bit.
+EXHAUSTIVE_BLOCK_FIXTURES = [
+    ("exhaustive_ptq1_0", GGMLQuantizationType.PTQ1_0, 128),
 ]
 
 # F8_E4M3 with a per-expert scale folded in, as `remember` / `convert` write it
@@ -249,6 +269,89 @@ def ggml_ref(mode: str, target_type: GGMLQuantizationType, n: int, payload: byte
     if result.returncode != 0:
         raise RuntimeError(f"ggml_ref {mode} {target_type.name}: {result.stderr.decode().strip()}")
     return result.stdout
+
+
+# PTQ1_0 (Phase 7.13): the `d` written to the first blocks of the exhaustive
+# fixture, as raw f16 bits: +0, -0, the smallest subnormals, the largest
+# subnormal, the smallest normal, +-1, +-max, +-inf, a quiet NaN of each sign
+# and a signalling NaN. The remaining blocks get seeded random normal scales.
+PTQ1_0_SPECIAL_SCALES = [
+    0x0000, 0x8000, 0x0001, 0x8001, 0x03FF, 0x0400, 0x3C00, 0xBC00,
+    0x7BFF, 0xFBFF, 0x7C00, 0xFC00, 0x7E00, 0xFE00, 0x7C01,
+]
+
+
+def ptq1_0_canonical_bytes() -> tuple[set[int], set[int]]:
+    """The byte values `quantize_row_ptq1_0_ref` can write: `(qs, qh)`.
+
+    A `qs` byte packs five digits, `q` in 0..243, stored as the ceiling of
+    `q * 256 / 243`; a `qh` byte packs four, shifted up one digit (`q * 3`, `q`
+    in 0..81) before the same rounding. 243 and 81 distinct values.
+    """
+    qs = {(q * 256 + 242) // 243 for q in range(243)}
+    qh = {(q * 3 * 256 + 242) // 243 for q in range(81)}
+    return qs, qh
+
+
+def check_ptq1_0_canonical(name: str, raw_bytes: bytes) -> str:
+    """Require every `qs` and `qh` byte of a real slice to be one a PTQ1_0
+    encoder of this layout writes. The bytes are then not merely decodable:
+    they are consistent with the layout upstream merged (the file predates the
+    merge, and llama.cpp PR #29672 says existing files are unchanged)."""
+    blocks = np.frombuffer(raw_bytes, dtype=np.uint8).reshape(-1, 28)
+    qs_ok, qh_ok = ptq1_0_canonical_bytes()
+    bad_qs = int(np.count_nonzero(~np.isin(blocks[:, :24], sorted(qs_ok))))
+    bad_qh = int(np.count_nonzero(~np.isin(blocks[:, 24:26], sorted(qh_ok))))
+    if bad_qs or bad_qh:
+        raise AssertionError(f"{name}: {bad_qs} qs and {bad_qh} qh bytes no PTQ1_0 encoder writes")
+    return f"all {blocks.shape[0] * 26} qs/qh bytes canonical"
+
+
+def generate_exhaustive_block_fixture(name: str, target_type: GGMLQuantizationType,
+                                      n_blocks: int) -> None:
+    """Every `qs` and `qh` byte value of PTQ1_0, under special scales.
+
+    No quantiser is involved: block `b`'s `qs` holds the bytes `24b .. 24b+23`
+    mod 256 and its `qh` the bytes `2b, 2b+1` mod 256, so 128 blocks carry
+    every `qh` value once and every `qs` value 12 times, among them the 13
+    `qs` and 175 `qh` values no encoder writes. Its `d` is
+    `PTQ1_0_SPECIAL_SCALES[b]`, then a seeded random normal value. The golden
+    is ggml's C (`to_float`), and gguf-py's dequantisation must agree with it
+    bit for bit, `NaN` payloads included.
+    """
+    assert target_type == GGMLQuantizationType.PTQ1_0, target_type
+    block_size, type_size = GGML_QUANT_SIZES[target_type]
+    assert (block_size, type_size) == (128, 28)
+    assert n_blocks * 2 >= 256 and n_blocks >= len(PTQ1_0_SPECIAL_SCALES)
+
+    blocks = np.zeros((n_blocks, type_size), dtype=np.uint8)
+    blocks[:, :24] = (np.arange(n_blocks * 24) % 256).reshape(n_blocks, 24)
+    blocks[:, 24:26] = (np.arange(n_blocks * 2) % 256).reshape(n_blocks, 2)
+    rng = np.random.default_rng(seed=42)
+    d_bits = (rng.standard_normal(n_blocks) * 0.01).astype(np.float16).view(np.uint16).copy()
+    d_bits[: len(PTQ1_0_SPECIAL_SCALES)] = PTQ1_0_SPECIAL_SCALES
+    blocks[:, 26:28] = d_bits.astype("<u2").view(np.uint8).reshape(n_blocks, 2)
+    raw = blocks.reshape(-1)
+    raw_bytes = raw.tobytes()
+    n = n_blocks * block_size
+
+    f32 = np.frombuffer(ggml_ref("dequantize", target_type, n, raw_bytes), dtype=np.float32).copy()
+    py = dequantize(raw, target_type).astype(np.float32).reshape(-1)
+    if not np.array_equal(py.view(np.uint32), f32.view(np.uint32)):
+        bad = int(np.count_nonzero(py.view(np.uint32) != f32.view(np.uint32)))
+        raise AssertionError(f"{name}: gguf-py and ggml's C disagree in {bad} of {n} values")
+
+    nan = int(np.count_nonzero(np.isnan(f32)))
+    inf = int(np.count_nonzero(np.isinf(f32)))
+    neg_zero = int(np.count_nonzero(f32.view(np.uint32) == 0x80000000))
+    output_path = Path(__file__).parent / f"{name}.bin"
+    write_fixture_v2(output_path, target_type.value, n, raw_bytes, f32)
+    print(
+        f"  {name}: every qs/qh byte, {n_blocks} blocks, {len(PTQ1_0_SPECIAL_SCALES)} special "
+        f"scales, {target_type.name} (disc={target_type.value}), {n} elements "
+        f"({nan} NaN, {inf} inf, {neg_zero} -0.0), fixture={output_path.stat().st_size} B, "
+        f"gguf-py == C"
+    )
 
 
 def check_against_c(name: str, raw_bytes: bytes, target_type: GGMLQuantizationType,
@@ -393,6 +496,8 @@ def generate_fixture(name: str, gguf_path: Path, target_type: GGMLQuantizationTy
     assert f32.dtype == np.float32
 
     c_note = check_against_c(name, raw_bytes, target_type, SLICE_ELEMENTS, f32)
+    if target_type == GGMLQuantizationType.PTQ1_0:
+        c_note += ", " + check_ptq1_0_canonical(name, raw_bytes)
 
     # Write fixture (v2: BF16 and F32 goldens, both derived from `f32` here).
     output_path = Path(__file__).parent / f"{name}.bin"
@@ -428,6 +533,16 @@ def generate_synthetic_fixture(name: str, target_type: GGMLQuantizationType) -> 
     assert len(raw_bytes) == raw_byte_len, (
         f"quantize produced {len(raw_bytes)} bytes, expected {raw_byte_len}"
     )
+    # PTQ1_0 (Phase 7.13): upstream's PR claims the Python and C encoders write
+    # the same bytes; hold it to that, so the golden's input is ggml's own.
+    # The types older than it are left as they were generated.
+    enc_note = ""
+    if target_type == GGMLQuantizationType.PTQ1_0 and GGML_REF.exists():
+        c_bytes = ggml_ref("quantize", target_type, SLICE_ELEMENTS, f32_input.tobytes())
+        if c_bytes != raw_bytes:
+            bad = sum(a != b for a, b in zip(c_bytes, raw_bytes))
+            raise AssertionError(f"{name}: gguf-py and ggml's C quantisers differ in {bad} bytes")
+        enc_note = ", C quantiser == gguf-py"
 
     # Dequantize (best-of-5) to get the golden f32 reference.
     best_us = float("inf")
@@ -452,7 +567,7 @@ def generate_synthetic_fixture(name: str, target_type: GGMLQuantizationType) -> 
         f"{SLICE_ELEMENTS} elements, "
         f"raw={raw_byte_len} B, golden={golden_len} B, "
         f"fixture={output_path.stat().st_size} B, "
-        f"gguf dequant={best_us:.1f} µs (best of 5), {c_note}"
+        f"gguf dequant={best_us:.1f} µs (best of 5), {c_note}{enc_note}"
     )
 
 
@@ -687,6 +802,15 @@ if __name__ == "__main__":
                   f"(tests/fixtures/gguf_reference/ggml_ref/build.sh)")
             continue
         generate_exhaustive_fixture(name, target_type, n)
+
+    for name, target_type, n_blocks in EXHAUSTIVE_BLOCK_FIXTURES:
+        if only is not None and name not in only:
+            continue
+        if not GGML_REF.exists():
+            print(f"\n  SKIP {name}: needs the ggml C reference "
+                  f"(tests/fixtures/gguf_reference/ggml_ref/build.sh)")
+            continue
+        generate_exhaustive_block_fixture(name, target_type, n_blocks)
 
     for name, source in REAL_F8_FIXTURES:
         if only is not None and name not in only:

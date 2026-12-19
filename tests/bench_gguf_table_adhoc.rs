@@ -20,7 +20,9 @@
 //!
 //! Only the 65 536-element fixtures are timed, the size every table row is
 //! measured at. Phase 7.11's exhaustive `F8_E4M3` fixtures (1061 and 1281
-//! elements, every code) are cross-validation inputs, not speed-table rows.
+//! elements, every code) and Phase 7.13's exhaustive `PTQ1_0` one (16 384
+//! elements, every `qs` and `qh` byte) are cross-validation inputs, not
+//! speed-table rows.
 //!
 //! Phase 7.10 wrote this after finding the table's figures unreproducible: they
 //! came from single calls timed inside the cross-validation tests, which run in

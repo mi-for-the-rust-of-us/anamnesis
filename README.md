@@ -13,7 +13,7 @@
 A framework-agnostic Rust **library and CLI** for tensor-file work: parse
 `.safetensors`, `.gguf`, `.npz`, and PyTorch `.pth`; **dequantize** quantized
 weights back to bit-exact `BF16` (FP8 · GPTQ · AWQ · BitsAndBytes · NVIDIA NVFP4 ·
-all 26 GGUF quantised types that real models ship); inspect any format header-only without loading weights; and convert
+all 27 GGUF quantised types that real models ship); inspect any format header-only without loading weights; and convert
 between formats, all hardened for untrusted input.
 
 *Published on crates.io; pre-1.0, so the API may still evolve; see [CHANGELOG](CHANGELOG.md) and [ROADMAP](ROADMAP.md).*
@@ -219,7 +219,7 @@ Found an input that breaks this contract? Please report it privately, as
 | Format | Inspect | Parse | Dequantize → BF16 | Quantize | Convert to |
 |---|:---:|:---:|---|---|---|
 | **safetensors** | ✓ | ✓ | ✓ FP8 · GPTQ · AWQ · BitsAndBytes · NVFP4 | ✓ BnB-NF4 (Lethe) | safetensors · gguf · bnb-nf4 |
-| **GGUF** | ✓ | ✓ | ✓ all 28 quantised types (the 26 real models ship, plus the activation-only `Q8_1` / `Q8_K`) | n/a | safetensors · gguf · bnb-nf4 |
+| **GGUF** | ✓ | ✓ | ✓ all 29 quantised types (the 27 real models ship, plus the activation-only `Q8_1` / `Q8_K`) | n/a | safetensors · gguf · bnb-nf4 |
 | **NPZ** | ✓ | ✓ | n/a *(already full precision)* | n/a | safetensors · gguf · bnb-nf4 |
 | **PyTorch `.pth`** | ✓ | ✓ | n/a | n/a | safetensors · gguf · bnb-nf4 |
 
@@ -240,11 +240,11 @@ methodology: **[Validation & tested models](docs/validation.md)**.
 
 Representative measured results (release build, `target-cpu=native`, best-of-5):
 
-- **Dequantization:** 2.7–54× faster than the reference Python/PyTorch path, bit-exact (0 ULP) across FP8 / GPTQ / AWQ / BnB / NVFP4 / the 26 GGUF quantised types real models ship.
+- **Dequantization:** 2.7–54× faster than the reference Python/PyTorch path, bit-exact (0 ULP) across FP8 / GPTQ / AWQ / BnB / NVFP4 / the 27 GGUF quantised types real models ship.
 - **PyTorch `.pth` parsing:** **11–31× faster** than `torch.load()` on torchvision models; **NPZ** at **3.6 GB/s** (17.7× the `npyz` crate).
 - **Conversion:** `npz → safetensors` 6.75×, `pth → safetensors` 5.18×, `safetensors → BnB-NF4` 2.67× vs the Python ecosystem default.
 - **Multi-threaded dequant:** whole-model `remember` / `convert` run **~3–4× faster** across CPU cores via the default-on `parallel` feature (`std::thread::scope`, no new dependency), giving byte-identical output at any thread count, with a modest `min(cores, 4)` default (opt out with `default-features = false`, or tune with `--threads`). Since v0.7.2 the `GGUF`-input path is parallelised too, at **~1.9×** on the reader stage, lower than the safetensors path because the conversion hub owns one buffer per tensor, [measured and explained here](docs/perf-experiments.md).
-- **vs the Python `GGUF` stack:** whole-model `GGUF` dequantisation is **17–28×** faster than [`gguf-py`](https://pypi.org/project/gguf/) single-threaded and **34–53×** at the default thread budget. **Not a like-for-like output:** `gguf-py` returns `float32`, anamnesis returns `BF16`, which is half the bytes and the narrower type. What is verified is that anamnesis's `BF16` is **bit-identical to `gguf-py`'s `float32` correctly rounded to `BF16`** (0 ULP on all 26 kernels; `gguf-py` implements every one since llama.cpp `1b6935b`, and `Q1_0` and `Q2_0`, which it lacked before, also match ggml's own C), so the two agree on the numbers and differ only in the delivered width. Since that width difference is itself worth ~2× of memory traffic on a bandwidth-bound workload, halving `gguf-py`'s time as a generous correction still leaves ~9–14× and ~17–26×.
+- **vs the Python `GGUF` stack:** whole-model `GGUF` dequantisation is **17–28×** faster than [`gguf-py`](https://pypi.org/project/gguf/) single-threaded and **34–53×** at the default thread budget. **Not a like-for-like output:** `gguf-py` returns `float32`, anamnesis returns `BF16`, which is half the bytes and the narrower type. What is verified is that anamnesis's `BF16` is **bit-identical to `gguf-py`'s `float32` correctly rounded to `BF16`** (0 ULP on all 27 kernels; `gguf-py` implements every one at llama.cpp `dc93509`, and `Q1_0` and `Q2_0`, which it lacked before `1b6935b`, also match ggml's own C), so the two agree on the numbers and differ only in the delivered width. Since that width difference is itself worth ~2× of memory traffic on a bandwidth-bound workload, halving `gguf-py`'s time as a generous correction still leaves ~9–14× and ~17–26×.
 
 These are guarded against regression by [CodSpeed](https://codspeed.io/) continuous
 benchmarking on each push to `main` that touches code. Its bare-metal runners are
@@ -278,8 +278,8 @@ which reference produced each family's goldens (`gguf-py`, `bitsandbytes`,
 it establishes: it checks anamnesis against goldens **committed to this
 repository**, and does not re-derive them. The
 script explains how to do that stronger check: for `GGUF`, regenerate the
-fixtures with `gguf-py` pinned to llama.cpp `1b6935b` (the PyPI release
-predates `Q2_0` and `F8_E4M3`) and confirm `git` sees no change. The
+fixtures with `gguf-py` pinned to llama.cpp `dc93509` (the PyPI release
+predates `Q2_0`, `F8_E4M3` and `PTQ1_0`) and confirm `git` sees no change. The
 synthetic fixtures need nothing more; the real-model ones need their source
 models, and the types `gguf-py` cannot quantise need ggml's C harness.
 The `ZIP` reader behind `.npz` and `.pth` is checked against archives written by

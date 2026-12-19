@@ -308,3 +308,31 @@ timeout, no new artifact.**
 contains a space, so every attempt fails with `The required directory
 "JACOPIN/..." does not exist` and the merge reports 0 new files whatever the
 input. A symlink does not help, because `cargo fuzz` resolves the real path.
+
+**Phase 7.13 campaign (`GGUF` `PTQ1_0`, 2026-12-19)**, WSL2 Ubuntu, nightly +
+`cargo-fuzz` 0.13.1, 180 s per target, `-rss_limit_mb=2048 -timeout=10`, on
+`6b5810a` (a clean tree): the parser now accepts `ggml_type` 143, and a new
+kernel dequantises it on the 128-element block runner. The binaries were built
+with `cargo fuzz build` and then run directly, with the corpus and artifact
+directories `cargo fuzz run` uses, so later edits to the working tree could not
+reach them. Each GGUF-reaching target was seeded with a valid three-block
+type-143 file (canonical bytes under `d = 1`, the 24 highest canonical `qs`
+bytes under a `NaN` scale, bytes no encoder writes under a subnormal one) and the same file
+with a `.scale` beside the weight, which must not be folded (behind an all-`0xFF`
+limits prefix for `fuzz_gguf_limits`, and one seed per writer for
+`fuzz_convert_bytes`). The seeds were also run through the CLI: `amn inspect`
+reports `PTQ1_0`, and `amn remember` writes a 3 × 128 `BF16` tensor, bit for bit
+`gguf-py`'s `dequantize` at `dc93509` rounded to `BF16`, with the `.scale` passed
+through unfolded.
+
+| Target | Runs | Coverage | RSS | Result |
+|---|---:|---:|---:|---|
+| `fuzz_gguf` | 5.7 M | 922 | 184 MB | clean |
+| `fuzz_gguf_bytes` | 6.0 M | 859 | 387 MB | clean |
+| `fuzz_gguf_front_matter` | 6.5 M | 733 | 187 MB | clean |
+| `fuzz_gguf_limits` | 0.87 M | 929 | 383 MB | clean |
+| `fuzz_convert_bytes` | 0.51 M | 5449 | 448 MB | clean |
+
+**≈19.6 M executions, no crash, no timeout, no RSS overrun, no new artifact.**
+Coverage is above the Phase 7.11 figures on every target (811, 825, 698, 894
+and 5305 there), the new kernel and its seeds among the reasons.

@@ -140,7 +140,7 @@ fn crafted_gguf(tensors: &[(&str, &[u64], u32, Vec<u8>)]) -> Vec<u8> {
     raw_gguf(&[], &infos, 32, &data)
 }
 
-/// `ggml_type` discriminants the Phase 7.10 inputs use, and `F8_E4M3`.
+/// `ggml_type` discriminants the Phase 7.10 inputs use, `F8_E4M3` and `PTQ1_0`.
 #[cfg(feature = "gguf")]
 mod ggml {
     pub const F32: u32 = 0;
@@ -149,9 +149,10 @@ mod ggml {
     pub const Q1_0: u32 = 41;
     pub const Q2_0: u32 = 42;
     pub const F8_E4M3: u32 = 43;
+    pub const PTQ1_0: u32 = 143;
 }
 
-/// Label prefix of the crafted `GGUF` inputs for `ggml_type` 40 to 43.
+/// Label prefix of the crafted `GGUF` inputs for `ggml_type` 40 to 43 and 143.
 #[cfg(feature = "gguf")]
 const GGUF_NEW_TYPES: &str = "gguf-t";
 
@@ -162,7 +163,7 @@ const GGUF_NEW_TYPES: &str = "gguf-t";
 /// overflow.
 #[cfg(feature = "gguf")]
 fn new_gguf_type_inputs() -> Vec<(String, Vec<u8>)> {
-    use ggml::{F8_E4M3, F16, F32, NVFP4, Q1_0, Q2_0};
+    use ggml::{F8_E4M3, F16, F32, NVFP4, PTQ1_0, Q1_0, Q2_0};
     const W: &str = "blk.0.attn_q.weight";
     const S: &str = "blk.0.attn_q.scale";
     // NVFP4 and Q2_0 hold 64 values per block, Q1_0 128; 36, 18 and 18 bytes.
@@ -192,6 +193,24 @@ fn new_gguf_type_inputs() -> Vec<(String, Vec<u8>)> {
         (
             "43-short-data",
             crafted_gguf(&[(W, &[600], F8_E4M3, patterned(100))]),
+        ),
+        // PTQ1_0 (Phase 7.13): 128 values per 28-byte block. All bits set makes
+        // every `d` an f16 NaN (`0xFFFF`) and every byte one no encoder writes.
+        (
+            "143",
+            crafted_gguf(&[(W, &[128, 2], PTQ1_0, patterned(56))]),
+        ),
+        (
+            "143-ones",
+            crafted_gguf(&[(W, &[128], PTQ1_0, vec![0xFF; 28])]),
+        ),
+        (
+            "143-half-block",
+            crafted_gguf(&[(W, &[64], PTQ1_0, patterned(28))]),
+        ),
+        (
+            "143-short-data",
+            crafted_gguf(&[(W, &[128, 4], PTQ1_0, patterned(28))]),
         ),
         // Half a Q1_0 block: issue #15's own reproducer shape.
         (
@@ -267,6 +286,13 @@ fn new_gguf_type_inputs() -> Vec<(String, Vec<u8>)> {
             "42+scale",
             crafted_gguf(&[
                 (W, &[64, 2], Q2_0, patterned(36)),
+                (S, &[1], F32, f32_bytes(&[0.5])),
+            ]),
+        ),
+        (
+            "143+scale",
+            crafted_gguf(&[
+                (W, &[128, 2], PTQ1_0, patterned(56)),
                 (S, &[1], F32, f32_bytes(&[0.5])),
             ]),
         ),
@@ -618,6 +644,16 @@ fn battery_includes_parseable_phase_7_10_inputs() {
             .filter(|(_, bytes)| anamnesis::parse_gguf_bytes(bytes.clone()).is_ok())
             .count();
         assert!(gguf >= 10, "only {gguf} crafted GGUF 40-43 inputs parse");
+        // `143`, `143-ones` and `143+scale` are well formed: without them the
+        // methods pass would never reach the `PTQ1_0` kernel.
+        let ptq1_0 = inputs
+            .iter()
+            .filter(|(label, _)| {
+                label.starts_with(&format!("{GGUF_NEW_TYPES}143")) && label.ends_with("@whole")
+            })
+            .filter(|(_, bytes)| anamnesis::parse_gguf_bytes(bytes.clone()).is_ok())
+            .count();
+        assert!(ptq1_0 >= 3, "only {ptq1_0} crafted GGUF 143 inputs parse");
     }
 }
 
@@ -1056,8 +1092,8 @@ fn methods_on_parsed_results_never_panic() {
 // Kernels called directly (Phase 7.10)
 // ---------------------------------------------------------------------------
 
-/// The public kernels added in Phase 7.10 and `F8_E4M3`, called the way a
-/// binding might:
+/// The public kernels added in Phase 7.10, `F8_E4M3` and `PTQ1_0`, called the
+/// way a binding might:
 /// with a data length and a declared element count that need not agree.
 /// Every combination must be a clean `Ok`/`Err`, including counts at
 /// `usize::MAX`, where the output size overflows.
@@ -1087,8 +1123,11 @@ fn new_gguf_kernels_never_panic_on_mismatched_inputs() {
         GgufType::Q1_0,
         GgufType::Q2_0,
         GgufType::F8_E4M3,
+        GgufType::PTQ1_0,
     ] {
-        for len in [0usize, 1, 17, 18, 35, 36, 37, 72, 144, 255, 256, 257, 600] {
+        for len in [
+            0usize, 1, 17, 18, 27, 28, 29, 35, 36, 37, 56, 72, 144, 255, 256, 257, 600,
+        ] {
             let data = patterned(len);
             for n in counts {
                 let label = format!("{dtype} len {len} n {n}");

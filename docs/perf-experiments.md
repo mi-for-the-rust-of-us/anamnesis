@@ -55,6 +55,7 @@ perf-claim change**. This file catalogs what's been tested.
 | 19 | v0.7.8 close-out: sharing cold validation code between sibling kernels | **A refactor with no intended perf effect cost `gptq_int4_bf16` +69 % and `bnb_nf4` +4.5 to +6.5 %, and was reverted on those two paths.** Moving `GPTQ`'s entry validation into a shared helper: +69.4 / +68.8 / +75.2 / +73.8 / +71.1 % across five paired runs, `F32` / `F16` flat, not rescued by `#[inline]`. Adding a `checked_add` to `BnB`'s per-block `read_f32_le` and routing `dequantize_bnb4` through shared helpers: +4.50 % / +5.34 % (medians of 10); either change alone still regressed (+6.12 / +6.54 %, or +7.32 / +1.04 %), only reverting both is flat. Everything else in the release measured flat across all 21 arms (10 runs, every median within +/-1.5 %). **Code that is not in the hot loop can still decide the hot loop's codegen** | Reverted on `GPTQ` and plain `NF4` only (v0.7.8); what stays shared is the `GPTQ` / `AWQ` scale unpack, the `BnB` double-quant recovery and the encode-side helpers, which measured flat |
 | 20 | Phase 7.10: naming every `GgufType` in the dequant dispatcher instead of a wildcard arm | **A safety refactor cost `gguf_q4k_f16` +5.17 %, and the wildcard was kept.** Replacing the dispatcher's `_` arm with the eight scalar types by name (so a new variant could not compile without a kernel decision) moved `Q4_K` at `F16` by +5.17 % (10/10 flagged); `#[inline(never)]` on the three new kernels did not help (+5.21 %); restoring the wildcard measured -0.15 %, and the shipped code +0.46 %. The compile-time guarantee moved into an exhaustive test-only `match` | Wildcard kept; guard is a test (Phase 7.10 B2) |
 | 21 | Phase 7.11: `GGUF` `F8_E4M3` (one-element blocks), sink-call granularity and inlining | **Runs of 256 beat one sink call per element by 20-46 %, and inlining the new kernel moved an untouched one.** Runs of 256 elements beat the literal one-element-per-call shape by -28.0 % (`BF16`), -20.2 % (`F32`), -45.7 % (`F16`), 10/10 each. Inlined into the dispatcher, the kernel put `gguf_q1_0_f32` into a bimodal +2.5 % (median of 20, 14/20 flagged; identical code 0.00 %, 2/10); `#[inline(never)]` took every `GGUF` arm to -1.6 %…0.0 % and kept the kernel's whole gain | Runs of 256 + `#[inline(never)]` shipped |
+| 22 | Phase 7.13: `GGUF` `PTQ1_0`, the paired check on a noisy machine, and the same inlining question | **No regression, and most of an apparent one was the session.** Two first batches read `gguf_q2_0_bf16` +2.24 / +2.77 % and `gguf_f8_e4m3_bf16` +1.45 / +2.91 %, slower in 20 of 20 runs each, but the untouched `fp8_tensor_bf16` control was slower in 18 of 20. On a quiet machine the inlined kernel moved those arms +0.46 % and +1.00 % (9 of 10 slower, control 7), under the ~2 % floor; out of line +0.34 % and +0.11 % (7 and 6), identical code +0.04 %, and the kernel's own arms did not move (-0.08 / -0.54 / -0.43 %, 0/10) | `#[inline(never)]` shipped as a precaution |
 
 ---
 
@@ -1979,3 +1980,55 @@ reverted under a `MEASURED-REVERT` comment.
 **Outcome.** Shipped: runs of 256 over `chunks_exact`, `#[inline(never)]`,
 comments at both attributes citing this entry, and the streaming contract
 documenting the exception with a test that pins the run lengths.
+
+---
+
+## Experiment 22: `GGUF` `PTQ1_0`, a paired check on a noisy machine, and the same inlining question (Phase 7.13)
+
+**Question.** Phase 7.13 adds `GGML_TYPE_PTQ1_0 = 143`, `TQ1_0`'s base-3
+packing in 128-element blocks, on the runner `Q1_0` and `Q2_0` use, with one
+new arm in `dispatch_streaming`. Any change in a kernel module gets the paired
+check against its parent. Does the new kernel move an untouched one, as
+`F8_E4M3`'s did in Experiment 21?
+
+**Method.** `benches/ab.rs` (tango, paired, x86-64, ~2 % floor), 10 runs per
+batch against an export of the parent `0cf931c`, `--noise-threshold 2.5`,
+filtered to `{gguf_q4k,gguf_nvfp4,gguf_q1_0,gguf_q2_0,gguf_f8_e4m3,fp8_tensor}_*`
+with `fp8_tensor_*` as the untouched control. The kernel's own arms
+(`gguf_ptq1_0_*`, on a synthetic 4096 x 11008 layer of 128-element blocks)
+have no counterpart in the parent, so the out-of-line build was compared with
+an export of the inlined one for those. Desktop applications were running
+throughout; nothing else was.
+
+**Results**, `BF16` arms, median (min / max, flagged, runs slower than the
+parent):
+
+| Batch | `gguf_q2_0_bf16` | `gguf_f8_e4m3_bf16` | `fp8_tensor_bf16` (control) |
+|---|---|---|---|
+| inlined, 1 (noisy) | +2.24 % (+0.56 / +37.88, 1, 10) | +1.45 % (+0.67 / +58.20, 3, 10) | +0.52 % (-2.21 / +55.35, 2, 8) |
+| inlined, 2 (noisy) | +2.77 % (+0.38 / +33.66, 2, 10) | +2.91 % (+0.41 / +51.73, 5, 10) | +0.57 % (+0.33 / +57.78, 1, 10) |
+| inlined, 3 (quiet) | +0.46 % (-0.40 / +1.99, 0, 9) | +1.00 % (-3.20 / +3.82, 2, 9) | +0.68 % (-0.41 / +1.86, 0, 7) |
+| `#[inline(never)]` (quiet) | +0.34 % (-0.57 / +2.58, 0, 7) | +0.11 % (-0.41 / +0.54, 0, 6) | +0.04 % (-0.11 / +0.25, 0, 6) |
+| parent against parent | +0.04 % (-0.59 / +0.67, 0, 6) | +0.04 % (-0.75 / +1.85, 0, 5) | -0.04 % (-1.23 / +1.05, 0, 5) |
+
+The out-of-line kernel against the inlined one, on its own arms:
+`gguf_ptq1_0_bf16` -0.08 % (-1.55 / +0.88), `_f32` -0.54 % (-10.03 / +10.01),
+`_f16` -0.43 % (-1.38 / -0.35), 0/10 flagged at every width. Out of line,
+every arm's median against the parent was between -0.73 % and +0.90 %
+(`fp8_tensor_f16` +1.36 %), none flagged more than 3/10.
+
+**What it says.** First, about the instrument. The two noisy batches had
+spikes of +30 % to +67 % in some run of every family, the control
+included, and their medians put two untouched kernels at +2.2 % to +2.9 %,
+over the threshold. Counting the sign of each run looked like stronger
+evidence (20 of 20 slower on both arms) until the same count was made for the
+control, which was slower in 18 of 20: a session that favours the baseline
+shifts every arm the same way, so a sign count means something only beside the
+control's. Second, about the code. On a quiet machine what remains is a lean
+of under 1 % on two arms (9 of 10 runs slower, control 7), below the floor,
+which keeping the kernel out of line removes at no cost to the kernel. That is
+Experiment 21's mechanism again, if much weaker, and the precedent decided the
+call rather than the numbers.
+
+**Outcome.** `#[inline(never)]` on `dequant_ptq1_0`, with a comment that calls
+it a measured precaution rather than a measured fix and cites this entry.

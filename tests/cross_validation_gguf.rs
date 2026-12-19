@@ -12,14 +12,16 @@
 //! Each fixture is a 65 536-element slice (2 048 blocks for legacy quants,
 //! 256 super-blocks for K-quants) extracted from a real model tensor, or
 //! synthesised from a seeded random tensor where no practical real source
-//! exists. The exception is the exhaustive `F8_E4M3` table: all 256 codes,
-//! tiled to 1061 elements (3 × 427 for its per-expert folded twin).
+//! exists. The exceptions are the exhaustive tables: all 256 `F8_E4M3`
+//! codes, tiled to 1061 elements (3 × 427 for its per-expert folded twin),
+//! and every `PTQ1_0` byte value in 128 blocks (16 384 elements).
 //!
-//! Coverage: **26 of 26** production kernels (`Q4_0`–`Q8_0`, `Q2_K`–`Q6_K`,
+//! Coverage: **27 of 27** production kernels (`Q4_0`–`Q8_0`, `Q2_K`–`Q6_K`,
 //! `IQ4_NL`, `IQ4_XS`, `IQ2_XXS`, `IQ2_XS`, `IQ2_S`, `IQ3_XXS`, `IQ3_S`,
 //! `IQ1_S`, `IQ1_M`, `TQ1_0`, `TQ2_0`, `MXFP4`, `NVFP4`, `Q1_0`, `Q2_0`,
-//! `F8_E4M3`), from 6 real models, 6 synthetic fixtures and the exhaustive
-//! `F8_E4M3` one, plus the `NVFP4` and `F8_E4M3` per-tensor scale folds
+//! `F8_E4M3`, `PTQ1_0`), from 7 real models, 7 synthetic fixtures and the
+//! exhaustive `F8_E4M3` and `PTQ1_0` ones, plus the `NVFP4` and `F8_E4M3`
+//! per-tensor scale folds
 //! through `convert_bytes`. `Q8_1` and `Q8_K` are not shipped by any real
 //! model; they are internal `llama.cpp` activation quant types, covered by unit
 //! tests.
@@ -35,7 +37,11 @@
 //! Phase 7.10 the generator also checks **every** golden against that C, bit for
 //! bit, and all of them agree. `F8_E4M3` has a real slice of
 //! `RedHatAI/Llama-3.2-1B-Instruct-FP8` and the exhaustive table, both from
-//! ggml's C with `gguf-py` required to agree.
+//! ggml's C with `gguf-py` required to agree. `PTQ1_0` (llama.cpp `dc93509`)
+//! has a real slice of `prism-ml/Ternary-Bonsai-2-27B-gguf`, a synthetic one
+//! whose bytes ggml's C quantiser and `gguf-py`'s agree on, and the
+//! exhaustive table from ggml's C; at `dc93509` every earlier golden was
+//! re-checked against the C and is unchanged.
 
 #![cfg(feature = "gguf")]
 #![allow(
@@ -580,6 +586,58 @@ fn cross_validate_exhaustive_f8_e4m3() {
         "Exhaustive F8_E4M3 (all 256 codes, ggml C)",
         include_bytes!("fixtures/gguf_reference/exhaustive_f8_e4m3.bin"),
         GgufType::F8_E4M3,
+        0,
+    );
+}
+
+// ---------------------------------------------------------------------------
+// PTQ1_0 (ggml_type 143, llama.cpp `dc93509`, Phase 7.13)
+// ---------------------------------------------------------------------------
+//
+// `TQ1_0`'s base-3 packing at a group of 128. `gguf-py` quantises it, and the
+// generator requires ggml's C quantiser to write the same bytes for the seeded
+// tensor, so the synthetic fixture's input is ggml's own. The real slice is
+// `prism-ml/Ternary-Bonsai-2-27B-gguf`'s PTQ1_0 file, written by Prism's fork
+// before upstream merged the type; every one of its `qs` / `qh` bytes is one a
+// PTQ1_0 encoder writes (checked by the generator), and ggml's C at `dc93509`
+// decodes it as `gguf-py` does.
+
+#[test]
+fn cross_validate_synthetic_ptq1_0() {
+    run_cross_validation(
+        "Synthetic PTQ1_0 (seed=42)",
+        include_bytes!("fixtures/gguf_reference/synthetic_ptq1_0.bin"),
+        GgufType::PTQ1_0,
+        0,
+    );
+}
+
+#[test]
+fn cross_validate_bonsai2_ptq1_0() {
+    run_cross_validation(
+        "Ternary-Bonsai-2-27B PTQ1_0 (real model)",
+        include_bytes!("fixtures/gguf_reference/bonsai2_ptq1_0.bin"),
+        GgufType::PTQ1_0,
+        0,
+    );
+}
+
+/// Every `qs` and `qh` byte value, including the 13 `qs` and 175 `qh` values
+/// no encoder writes,
+/// under scales a quantiser never produces: `+0`, `-0`, subnormals, `±max`,
+/// `±inf` and `NaN`s, in 128 blocks. The golden is `dequantize_row_ptq1_0`
+/// from ggml's C, and gguf-py agreed bit for bit, `NaN` payloads included.
+///
+/// This is what pins the arithmetic, not only the digit order: a zero digit
+/// must still be `0 × d`, which is `-0.0` for a negative `d` and `NaN` for an
+/// infinite one, so a kernel that wrote `0.0` for it would fail here. The
+/// comparison keeps signed zeros apart and treats any two `NaN`s as equal.
+#[test]
+fn cross_validate_exhaustive_ptq1_0() {
+    run_cross_validation(
+        "Exhaustive PTQ1_0 (every qs/qh byte, special scales, ggml C)",
+        include_bytes!("fixtures/gguf_reference/exhaustive_ptq1_0.bin"),
+        GgufType::PTQ1_0,
         0,
     );
 }
