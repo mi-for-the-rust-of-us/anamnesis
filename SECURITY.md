@@ -41,6 +41,10 @@ entry points (`parse`, `parse_pth`, `parse_gguf` on a path), which are meant for
 trusted local files; use the copy-based `*_bytes` / `*_from_reader` entry points
 for untrusted input.
 
+anamnesis contains no cryptography and opens no network connection, so
+post-quantum migration (CNSA 2.0) does not apply to it; the program that
+downloads the files is where that matters.
+
 ## How fixes are published
 
 A confirmed issue gets a [GitHub security advisory](https://github.com/mi-for-the-rust-of-us/anamnesis/security/advisories),
