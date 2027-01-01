@@ -109,7 +109,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Rust toolchain and cache
-        uses: moonrepo/setup-rust@abb2d32350334249b178c401e5ec5836e0cd88d3 # v1.3.0
+        uses: moonrepo/setup-rust@b64bf16f30cb14b28815805a8e5006745f32b2cf # v1.3.1
         with:
           channel: stable
           cache-target: release
@@ -140,7 +140,7 @@ jobs:
         run: cargo codspeed build --features gptq,awq,bnb,gguf,npz,pth,nvfp4
 
       - name: Run the benchmarks
-        uses: CodSpeedHQ/action@b1f28b5eccf7cb5bfe6a2a89cb3053eb67f1150c # v5.8.0
+        uses: CodSpeedHQ/action@01e9a8a1ba73bc29137fe35fcee980e6c565fe16 # v5.8.3
         with:
           mode: walltime
           run: cargo codspeed run
