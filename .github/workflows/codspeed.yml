@@ -109,7 +109,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Rust toolchain and cache
-        uses: moonrepo/setup-rust@b64bf16f30cb14b28815805a8e5006745f32b2cf # v1.3.1
+        uses: titon/setup-rust@b64bf16f30cb14b28815805a8e5006745f32b2cf # v1.3.1
         with:
           channel: stable
           cache-target: release
