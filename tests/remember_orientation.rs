@@ -58,11 +58,13 @@ fn build_safetensors(tensors: &[(&str, safetensors::Dtype, Vec<usize>, Vec<u8>)]
     safetensors::tensor::serialize(views, None).unwrap()
 }
 
-/// Write `bytes` to a uniquely named temp file and return its path.
-fn write_temp_model(bytes: &[u8], tag: &str) -> PathBuf {
-    let path = std::env::temp_dir().join(format!("anamnesis_orient_{tag}.safetensors"));
+/// Writes `bytes` to a model file in a directory of its own, and returns both
+/// so that the directory outlives the file's use.
+fn write_temp_model(bytes: &[u8]) -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("model.safetensors");
     std::fs::write(&path, bytes).unwrap();
-    path
+    (dir, path)
 }
 
 /// Read one BF16 element (as `f32`) from raw little-endian BF16 bytes.
@@ -147,7 +149,7 @@ fn gptq_remember_emits_out_in_orientation() {
             embed.clone(),
         ),
     ]);
-    let path = write_temp_model(&file, "gptq");
+    let (_dir, path) = write_temp_model(&file);
     let out_bytes = remember_and_load(&path);
     let parsed = safetensors::SafeTensors::deserialize(&out_bytes).unwrap();
 
@@ -180,8 +182,6 @@ fn gptq_remember_emits_out_in_orientation() {
     let pt = parsed.tensor("model.embed_tokens.weight").unwrap();
     assert_eq!(pt.shape(), embed_shape.as_slice());
     assert_eq!(pt.data(), embed.as_slice());
-
-    std::fs::remove_file(&path).ok();
 }
 
 // ---------------------------------------------------------------------------
@@ -244,7 +244,7 @@ fn awq_remember_emits_out_in_orientation() {
             scales,
         ),
     ]);
-    let path = write_temp_model(&file, "awq");
+    let (_dir, path) = write_temp_model(&file);
     let out_bytes = remember_and_load(&path);
     let parsed = safetensors::SafeTensors::deserialize(&out_bytes).unwrap();
 
@@ -271,8 +271,6 @@ fn awq_remember_emits_out_in_orientation() {
             );
         }
     }
-
-    std::fs::remove_file(&path).ok();
 }
 
 // ---------------------------------------------------------------------------
@@ -303,7 +301,7 @@ fn bnb4_remember_preserves_out_in_shape() {
         bf16_data: &bf16,
     }];
     let st_bytes = write_bnb_nf4_safetensors_bytes(&inputs).unwrap();
-    let path = write_temp_model(&st_bytes, "bnb4");
+    let (_dir, path) = write_temp_model(&st_bytes);
 
     let out_bytes = remember_and_load(&path);
     let parsed = safetensors::SafeTensors::deserialize(&out_bytes).unwrap();
@@ -315,8 +313,6 @@ fn bnb4_remember_preserves_out_in_shape() {
         &[rows, cols],
         "BnB4 remember output must recover the quant_state 2-D shape",
     );
-
-    std::fs::remove_file(&path).ok();
 }
 
 // ---------------------------------------------------------------------------
@@ -352,7 +348,7 @@ fn bnb_int8_remember_preserves_out_in_shape_and_values() {
             scb,
         ),
     ]);
-    let path = write_temp_model(&file, "bnb_int8");
+    let (_dir, path) = write_temp_model(&file);
     let out_bytes = remember_and_load(&path);
     let parsed = safetensors::SafeTensors::deserialize(&out_bytes).unwrap();
 
@@ -373,8 +369,6 @@ fn bnb_int8_remember_preserves_out_in_shape_and_values() {
             assert_eq!(actual, expected, "BnB INT8 W[{o}][{i}] identity mapping");
         }
     }
-
-    std::fs::remove_file(&path).ok();
 }
 
 // ---------------------------------------------------------------------------
@@ -413,7 +407,7 @@ fn fp8_remember_preserves_out_in_shape_and_values() {
     file.extend_from_slice(&fp8_bytes);
     file.extend_from_slice(&scale);
 
-    let path = write_temp_model(&file, "fp8");
+    let (_dir, path) = write_temp_model(&file);
     let out_bytes = remember_and_load(&path);
     let parsed = safetensors::SafeTensors::deserialize(&out_bytes).unwrap();
 
@@ -431,6 +425,4 @@ fn fp8_remember_preserves_out_in_shape_and_values() {
             "FP8 element {idx} identity mapping"
         );
     }
-
-    std::fs::remove_file(&path).ok();
 }

@@ -1905,7 +1905,8 @@ mod tests {
             ("norm", safetensors::Dtype::BF16, &[1], &bf16_data),
         ]);
 
-        let tmp = std::env::temp_dir().join("test_unquant.safetensors");
+        let dir = tempfile::tempdir().unwrap();
+        let tmp = dir.path().join("test_unquant.safetensors");
         std::fs::write(&tmp, &file).unwrap();
 
         let model = parse(&tmp).unwrap();
@@ -1914,8 +1915,6 @@ mod tests {
         assert_eq!(info.format, QuantScheme::Unquantized);
         assert_eq!(info.quantized, 0);
         assert_eq!(info.passthrough, 2);
-
-        std::fs::remove_file(&tmp).ok();
     }
 
     #[test]
@@ -1926,13 +1925,12 @@ mod tests {
 
     #[test]
     fn parse_invalid_data() {
-        let tmp = std::env::temp_dir().join("test_invalid.safetensors");
+        let dir = tempfile::tempdir().unwrap();
+        let tmp = dir.path().join("test_invalid.safetensors");
         std::fs::write(&tmp, b"not a safetensors file").unwrap();
 
         let result = parse(&tmp);
         assert!(result.is_err());
-
-        std::fs::remove_file(&tmp).ok();
     }
 
     #[test]
@@ -1941,8 +1939,9 @@ mod tests {
         let bf16_data = vec![0x00, 0x40, 0x00, 0x40]; // two BF16 2.0
         let file = build_safetensors(&[("weight", safetensors::Dtype::BF16, &[2], &bf16_data)]);
 
-        let tmp_in = std::env::temp_dir().join("test_pass_in.safetensors");
-        let tmp_out = std::env::temp_dir().join("test_pass_out.safetensors");
+        let dir = tempfile::tempdir().unwrap();
+        let tmp_in = dir.path().join("test_pass_in.safetensors");
+        let tmp_out = dir.path().join("test_pass_out.safetensors");
         std::fs::write(&tmp_in, &file).unwrap();
 
         let model = parse(&tmp_in).unwrap();
@@ -1960,9 +1959,6 @@ mod tests {
         let tensor_bytes =
             &out_data[data_offset + entry.data_offsets.0..data_offset + entry.data_offsets.1];
         assert_eq!(tensor_bytes, &bf16_data);
-
-        std::fs::remove_file(&tmp_in).ok();
-        std::fs::remove_file(&tmp_out).ok();
     }
 
     /// Builds a raw per-tensor-FP8 safetensors fixture in memory: a 2×2 `F8_E4M3`
@@ -2019,8 +2015,9 @@ mod tests {
         // passthrough norm; the scale tensor is consumed (absent from output).
         let file_bytes = build_fp8_per_tensor_fixture();
 
-        let tmp_in = std::env::temp_dir().join("test_fp8_in.safetensors");
-        let tmp_out = std::env::temp_dir().join("test_fp8_out.safetensors");
+        let dir = tempfile::tempdir().unwrap();
+        let tmp_in = dir.path().join("test_fp8_in.safetensors");
+        let tmp_out = dir.path().join("test_fp8_out.safetensors");
         std::fs::write(&tmp_in, &file_bytes).unwrap();
 
         let model = parse(&tmp_in).unwrap();
@@ -2053,17 +2050,15 @@ mod tests {
         for chunk in w_data.as_chunks::<2>().0 {
             assert_eq!(chunk, &[0x00, 0x40], "expected BF16 2.0");
         }
-
-        std::fs::remove_file(&tmp_in).ok();
-        std::fs::remove_file(&tmp_out).ok();
     }
 
     #[test]
     fn remember_to_bytes_fp8_round_trip() {
         let file_bytes = build_fp8_per_tensor_fixture();
 
-        let tmp_in = std::env::temp_dir().join("test_fp8_bytes_in.safetensors");
-        let tmp_out = std::env::temp_dir().join("test_fp8_bytes_out.safetensors");
+        let dir = tempfile::tempdir().unwrap();
+        let tmp_in = dir.path().join("test_fp8_bytes_in.safetensors");
+        let tmp_out = dir.path().join("test_fp8_bytes_out.safetensors");
         std::fs::write(&tmp_in, &file_bytes).unwrap();
 
         let model = parse(&tmp_in).unwrap();
@@ -2100,9 +2095,6 @@ mod tests {
         for chunk in w_data.as_chunks::<2>().0 {
             assert_eq!(chunk, &[0x00, 0x40], "expected BF16 2.0");
         }
-
-        std::fs::remove_file(&tmp_in).ok();
-        std::fs::remove_file(&tmp_out).ok();
     }
 
     #[test]
@@ -2209,7 +2201,8 @@ mod tests {
     #[test]
     fn remember_bytes_deterministic_across_thread_counts() {
         let file_bytes = build_multi_fp8_fixture(8);
-        let tmp_in = std::env::temp_dir().join("test_multi_fp8_determinism.safetensors");
+        let dir = tempfile::tempdir().unwrap();
+        let tmp_in = dir.path().join("test_multi_fp8_determinism.safetensors");
         std::fs::write(&tmp_in, &file_bytes).unwrap();
 
         let model = parse(&tmp_in).unwrap();
@@ -2242,8 +2235,6 @@ mod tests {
             default_out, baseline,
             "default thread budget must match the single-threaded baseline"
         );
-
-        std::fs::remove_file(&tmp_in).ok();
     }
 
     // -----------------------------------------------------------------------
@@ -2301,11 +2292,13 @@ mod tests {
         );
 
         // And the fixture really does parse as that many quantised tensors.
-        let tmp = std::env::temp_dir().join("test_remember_parallel_threshold.safetensors");
+        let dir = tempfile::tempdir().unwrap();
+        let tmp = dir
+            .path()
+            .join("test_remember_parallel_threshold.safetensors");
         std::fs::write(&tmp, build_parallel_fp8_fixture()).unwrap();
         let model = parse(&tmp).unwrap();
         assert_eq!(model.inspect().quantized, PARALLEL_FIXTURE_WEIGHTS);
-        std::fs::remove_file(&tmp).ok();
     }
 
     /// Parses a `remember` output and returns `(tensor name -> (dtype, bytes))`.
@@ -2335,7 +2328,10 @@ mod tests {
     #[test]
     fn remember_honours_every_output_dtype_end_to_end() {
         let file_bytes = build_multi_fp8_fixture(8);
-        let tmp_in = std::env::temp_dir().join("test_remember_dtype_end_to_end.safetensors");
+        let dir = tempfile::tempdir().unwrap();
+        let tmp_in = dir
+            .path()
+            .join("test_remember_dtype_end_to_end.safetensors");
         std::fs::write(&tmp_in, &file_bytes).unwrap();
         let model = parse(&tmp_in).unwrap();
 
@@ -2390,8 +2386,6 @@ mod tests {
                 assert_eq!(data, expected, "{name} at {target} vs the kernel directly");
             }
         }
-
-        std::fs::remove_file(&tmp_in).ok();
     }
 
     /// `F32` output really is twice the dequantised payload, and `F16` really is
@@ -2407,7 +2401,8 @@ mod tests {
     #[test]
     fn remember_output_dtype_changes_the_dequantised_payload_width() {
         let file_bytes = build_multi_fp8_fixture(8);
-        let tmp_in = std::env::temp_dir().join("test_remember_dtype_width.safetensors");
+        let dir = tempfile::tempdir().unwrap();
+        let tmp_in = dir.path().join("test_remember_dtype_width.safetensors");
         std::fs::write(&tmp_in, &file_bytes).unwrap();
         let model = parse(&tmp_in).unwrap();
 
@@ -2431,8 +2426,6 @@ mod tests {
             payloads[0] * 2,
             "F32 is exactly twice BF16: {payloads:?}"
         );
-
-        std::fs::remove_file(&tmp_in).ok();
     }
 
     /// Determinism is preserved at **every** output dtype, not just the default.
@@ -2448,7 +2441,10 @@ mod tests {
     #[test]
     fn remember_output_dtype_is_deterministic_across_thread_counts() {
         let file_bytes = build_parallel_fp8_fixture();
-        let tmp_in = std::env::temp_dir().join("test_remember_dtype_determinism.safetensors");
+        let dir = tempfile::tempdir().unwrap();
+        let tmp_in = dir
+            .path()
+            .join("test_remember_dtype_determinism.safetensors");
         std::fs::write(&tmp_in, &file_bytes).unwrap();
         let model = parse(&tmp_in).unwrap();
 
@@ -2474,7 +2470,5 @@ mod tests {
                 "{target} default thread budget vs the sequential baseline"
             );
         }
-
-        std::fs::remove_file(&tmp_in).ok();
     }
 }
